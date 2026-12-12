@@ -1,77 +1,21 @@
-﻿import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSelector } from "react-redux";
 import { API_URL } from "../config/api";
+import {
+  MAX_INPUT_LENGTH,
+  buildAiRequestHeaders,
+  buildRoleContext,
+  parseAssistantReply,
+  resolveClientAuth,
+} from "../utils/aiAssistantUtils";
 
-const MAX_INPUT_LENGTH = 500;
 const aiBaseUrl = API_URL ? `${API_URL}/ai` : "/ai";
-
-const SAFE_ROUTE_PATTERNS = [
-  /^\/$/,
-  /^\/home$/,
-  /^\/login$/,
-  /^\/register$/,
-  /^\/cart$/,
-  /^\/orders$/,
-  /^\/order\/[\w-]+$/,
-  /^\/order-summary\/[\w-]+$/,
-  /^\/order-list$/,
-  /^\/menu-details\/[\w-]+$/,
-  /^\/restaurant\/[\w-]+\/menu$/,
-  /^\/my-menu$/,
-  /^\/my-menu\/[\w-]+\/details$/,
-  /^\/manage-restaurant$/,
-  /^\/update-menu$/,
-  /^\/restaurant-dashboard$/,
-  /^\/chat$/,
-  /^\/chat\/[\w-]+$/,
-  /^\/profile$/,
-  /^\/become-seller$/,
-  /^\/thanks$/,
-  /^\/pay-now\/[\w-]+$/,
-  /^\/about$/,
-];
-
-const resolveTargetRoute = (route) => {
-  if (!route) {
-    return null;
-  }
-
-  const normalized = route.trim();
-  return SAFE_ROUTE_PATTERNS.some((pattern) => pattern.test(normalized))
-    ? normalized
-    : null;
-};
-
-const buildRoleContext = (role) => {
-  if (role === "seller") {
-    return "User role: seller. Prefer seller-facing routes such as /order-list, /my-menu, /my-menu/:id/details, /manage-restaurant, /restaurant-dashboard, /chat.";
-  }
-  if (role === "user" || role === "customer") {
-    return "User role: buyer. Prefer buyer routes such as /orders, /order-summary/:id, /cart, /menu-details/:id, /chat.";
-  }
-  return "User role: unknown. Ask which page they need if unsure.";
-};
-
-const parseAssistantReply = (text) => {
-  if (!text) {
-    return { cleanedText: "", target: null };
-  }
-
-  const match = text.match(/GOTO:\s*(\S+)/);
-  const cleanedText = match
-    ? text.replace(/GOTO:\s*\S+/g, "").trim()
-    : text.trim();
-
-  const target = match ? resolveTargetRoute(match[1]) : null;
-
-  return { cleanedText, target };
-};
 
 const ChatAssistantStream = ({ onClose }) => {
   const navigate = useNavigate();
-  const { user } = useSelector((state) => state.auth || {});
-  const userRole = user?.role;
+  const authState = useSelector((state) => state.auth || {});
+  const { token, role: userRole } = resolveClientAuth(authState);
   const pendingGotoRef = useRef(null);
 
   const [messages, setMessages] = useState([
@@ -113,15 +57,15 @@ const ChatAssistantStream = ({ onClose }) => {
     setMessages([...displayMessages, { role: "assistant", content: "" }]);
     setInputValue("");
 
-    const contextMessages = userRole
-      ? [{ role: "system", content: buildRoleContext(userRole) }]
-      : [];
+    const contextMessages = [
+      { role: "system", content: buildRoleContext(userRole) },
+    ];
     const requestMessages = [...contextMessages, ...displayMessages];
 
     try {
       const response = await fetch(`${aiBaseUrl}/stream`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        headers: buildAiRequestHeaders(token, { Accept: "text/event-stream" }),
         body: JSON.stringify({ messages: requestMessages }),
       });
 

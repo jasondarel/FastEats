@@ -14,6 +14,7 @@ import {
   updateAddsOnItemService,
   deleteAddsOnCategoryService,
   deleteAddsOnItemService,
+  searchMenusService,
 } from "../service/menuService.js";
 import { getRestaurantByOwnerIdService } from "../service/restaurantService.js";
 import {
@@ -402,3 +403,70 @@ export const updateAvailableMenuController = async(req, res) => {
     return responseError(res, 500, "Internal server error");
   }
 }
+
+const parseOptionalBoolean = (value) => {
+  if (value === undefined) return undefined;
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  return undefined;
+};
+
+export const searchMenusController = async (req, res) => {
+  logger.info("SEARCH MENUS CONTROLLER");
+  const userId = req.user?.userId;
+  const {
+    q,
+    category,
+    maxPrice,
+    restaurantId,
+    city,
+    province,
+    onlyAvailable,
+    onlyOpenRestaurants,
+    limit,
+  } = req.query;
+
+  const filters = {};
+  if (typeof q === "string" && q.trim()) filters.q = q.trim();
+  if (typeof category === "string" && category.trim()) filters.category = category.trim();
+  if (typeof city === "string" && city.trim()) filters.city = city.trim();
+  if (typeof province === "string" && province.trim()) filters.province = province.trim();
+
+  const parsedOnlyAvailable = parseOptionalBoolean(onlyAvailable);
+  if (parsedOnlyAvailable !== undefined) filters.onlyAvailable = parsedOnlyAvailable;
+
+  const parsedOnlyOpen = parseOptionalBoolean(onlyOpenRestaurants);
+  if (parsedOnlyOpen !== undefined) filters.onlyOpenRestaurants = parsedOnlyOpen;
+
+  if (maxPrice !== undefined && maxPrice !== "") {
+    const parsedMaxPrice = Number(maxPrice);
+    if (!Number.isFinite(parsedMaxPrice) || parsedMaxPrice <= 0) {
+      return responseError(res, 400, "Invalid maxPrice");
+    }
+    filters.maxPrice = parsedMaxPrice;
+  }
+
+  if (restaurantId !== undefined && restaurantId !== "") {
+    const parsedRestaurantId = Number.parseInt(restaurantId, 10);
+    if (!Number.isInteger(parsedRestaurantId) || parsedRestaurantId <= 0) {
+      return responseError(res, 400, "Invalid restaurantId");
+    }
+    filters.restaurantId = parsedRestaurantId;
+  }
+
+  if (limit !== undefined && limit !== "") {
+    const parsedLimit = Number.parseInt(limit, 10);
+    if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
+      filters.limit = Math.min(parsedLimit, 50);
+    }
+  }
+
+  try {
+    const result = await searchMenusService(userId, filters);
+    logger.info("Search menus success");
+    return responseSuccess(res, 200, "Search menus success", "menus", result);
+  } catch (err) {
+    logger.error("Internal server error", err);
+    return responseError(res, 500, "Internal server error");
+  }
+};

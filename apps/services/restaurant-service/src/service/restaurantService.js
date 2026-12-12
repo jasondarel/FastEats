@@ -91,32 +91,58 @@ export const isOwnerAvailable = async(ownerId) => {
 
 export const getRestaurantsService = async (ownerId, filters = null) => {
     try {
-        let query = "SELECT * FROM restaurants WHERE owner_id != $1";
-        let params = [ownerId];
-        let paramIndex = 2;
+        const conditions = [];
+        const params = [];
+        let paramIndex = 1;
+
+        // Omit owner exclusion for internal service queries that have no userId.
+        if (ownerId !== undefined && ownerId !== null) {
+            conditions.push(`owner_id != $${paramIndex++}`);
+            params.push(ownerId);
+        }
 
         if (filters) {
             if (filters.province) {
-                query += ` AND restaurant_province = $${paramIndex}`;
+                conditions.push(`restaurant_province = $${paramIndex++}`);
                 params.push(filters.province);
-                paramIndex++;
             }
             if (filters.city) {
-                query += ` AND restaurant_city = $${paramIndex}`;
+                conditions.push(`restaurant_city = $${paramIndex++}`);
                 params.push(filters.city);
-                paramIndex++;
             }
             if (filters.district) {
-                query += ` AND restaurant_district = $${paramIndex}`;
+                conditions.push(`restaurant_district = $${paramIndex++}`);
                 params.push(filters.district);
-                paramIndex++;
             }
             if (filters.village) {
-                query += ` AND restaurant_village = $${paramIndex}`;
+                conditions.push(`restaurant_village = $${paramIndex++}`);
                 params.push(filters.village);
-                paramIndex++;
+            }
+            if (filters.q) {
+                conditions.push(`restaurant_name ILIKE $${paramIndex++}`);
+                params.push(`%${filters.q}%`);
+            }
+            if (typeof filters.isOpen === "boolean") {
+                conditions.push(`is_open = $${paramIndex++}`);
+                params.push(filters.isOpen);
             }
         }
+
+        let query = "SELECT * FROM restaurants";
+        if (conditions.length > 0) {
+            query += ` WHERE ${conditions.join(" AND ")}`;
+        }
+        query += " ORDER BY is_open DESC, restaurant_name ASC";
+
+        if (filters?.limit !== undefined && filters?.limit !== null) {
+            const parsedLimit = Number.parseInt(filters.limit, 10);
+            if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
+                const boundedLimit = Math.min(parsedLimit, 50);
+                query += ` LIMIT $${paramIndex++}`;
+                params.push(boundedLimit);
+            }
+        }
+
         const result = await pool.query(query, params);
         return result.rows;
     } catch (error) {

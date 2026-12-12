@@ -147,13 +147,22 @@ export const deleteRestaurantController = async (req, res) => {
 
 export const getRestaurantsController = async (req, res) => {
   logger.info("GET RESTAURANTS CONTROLLER");
-  const userId = req.user.userId;
-  const { province, city, district, village } = req.query;
+  const userId = req.user?.userId;
+  const { province, city, district, village, q, isOpen, limit } = req.query;
   const filters = {};
   if (province) filters.province = province;
   if (city) filters.city = city;
   if (district) filters.district = district;
   if (village) filters.village = village;
+  if (typeof q === "string" && q.trim()) filters.q = q.trim();
+  if (isOpen === "true" || isOpen === true) filters.isOpen = true;
+  if (isOpen === "false" || isOpen === false) filters.isOpen = false;
+  if (limit !== undefined) {
+    const parsedLimit = Number.parseInt(limit, 10);
+    if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
+      filters.limit = Math.min(parsedLimit, 50);
+    }
+  }
 
   try {
     const result = await getRestaurantsService(userId, filters);
