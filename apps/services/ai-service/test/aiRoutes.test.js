@@ -407,3 +407,145 @@ test("POST /api/ai/stream streams SSE chunks and done event with tool calling", 
   assert.match(res.text, /data: Second sentence!/);
   assert.match(res.text, /event: done\ndata: end/);
 });
+
+test("POST /api/ai/chat runs search_menu_items for guests expressing a food craving", async () => {
+  state.fetchHandler = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      menus: [
+        {
+          menu_id: 45,
+          menu_name: "Classic Smash Burger",
+          menu_description: "Double beef patty with cheddar",
+          menu_category: "Foods",
+          menu_price: "42000.00",
+          is_available: true,
+          restaurant_id: 12,
+          restaurant_name: "Burger Barn",
+          is_open: true,
+          restaurant_city: "Bandung",
+        },
+      ],
+    }),
+  });
+
+  state.generateQueue.push(
+    {
+      functionCalls: [
+        {
+          name: "search_menu_items",
+          args: { query: "burger", maxPrice: 50000, city: "Bandung" },
+        },
+      ],
+    },
+    {
+      text: "Burger Barn has Classic Smash Burger for Rp 42.000 and is currently open! Sign in at /login if you'd like to order.",
+    }
+  );
+
+  const res = await injectRequest(app, {
+    method: "POST",
+    url: "/api/ai/chat",
+    body: {
+      messages: [{ role: "user", content: "I'm in the mood for burgers under 50k in Bandung" }],
+    },
+  });
+
+  assert.equal(res.status, 200);
+  assert.match(res.json.reply, /Burger Barn has Classic Smash Burger/);
+  assert.equal(state.fetchCalls.length, 1);
+  assert.match(
+    state.fetchCalls[0].url,
+    /^http:\/\/restaurant-service\.local\/menus\/search\?q=burger&city=Bandung&maxPrice=50000&onlyAvailable=true&onlyOpenRestaurants=true&limit=10$/
+  );
+
+  const fnTurn = state.generateInputs[1].contents.at(-1);
+  assert.equal(fnTurn.parts[0].functionResponse.name, "search_menu_items");
+  assert.deepEqual(fnTurn.parts[0].functionResponse.response.items[0], {
+    menuId: 45,
+    name: "Classic Smash Burger",
+    description: "Double beef patty with cheddar",
+    category: "Foods",
+    price: 42000,
+    isAvailable: true,
+    restaurantId: 12,
+    restaurantName: "Burger Barn",
+    restaurantIsOpen: true,
+    restaurantCity: "Bandung",
+  });
+});
+
+test("POST /api/ai/chat runs get_restaurant_menu for logged-in buyers", async () => {
+  const buyerToken = signTestJwt(
+    { userId: 5, role: "user", exp: Math.floor(Date.now() / 1000) + 3600 },
+    process.env.JWT_SECRET
+  );
+
+  state.fetchHandler = async (url) => {
+    if (url.endsWith("/restaurant/12")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          restaurant: { restaurant_id: 12, restaurant_name: "Burger Barn", is_open: true },
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        menus: [
+          { menu_id: 45, menu_name: "Classic Smash Burger", menu_price: "42000.00", is_available: true },
+          { menu_id: 46, menu_name: "Sold Out Shake", menu_price: "20000.00", is_available: false },
+        ],
+      }),
+    };
+  };
+
+  state.generateQueue.push(
+    {
+      functionCalls: [{ name: "get_restaurant_menu", args: { restaurantId: 12 } }],
+    },
+    {
+      text: "Burger Barn currently serves Classic Smash Burger (Rp 42.000). GOTO:/menu-details/45",
+    }
+  );
+
+  const res = await injectRequest(app, {
+    method: "POST",
+    url: "/api/ai/chat",
+    headers: { Authorization: `Bearer ${buyerToken}` },
+    body: { messages: [{ role: "user", content: "What's on Burger Barn's menu?" }] },
+  });
+
+  assert.equal(res.status, 200);
+  assert.match(res.json.reply, /GOTO:\/menu-details\/45/);
+  assert.equal(state.fetchCalls.length, 2);
+
+  const fnTurn = state.generateInputs[1].contents.at(-1);
+  assert.equal(fnTurn.parts[0].functionResponse.name, "get_restaurant_menu");
+  assert.equal(fnTurn.parts[0].functionResponse.response.items.length, 1);
+  assert.equal(fnTurn.parts[0].functionResponse.response.items[0].name, "Classic Smash Burger");
+});
+
+test("POST /api/ai/chat keeps menu lookup tools disabled for sellers", async () => {
+  const sellerToken = signTestJwt(
+    { userId: 10, role: "seller", exp: Math.floor(Date.now() / 1000) + 3600 },
+    process.env.JWT_SECRET
+  );
+
+  state.replyText = "Manage your own menu at /my-menu. GOTO:/my-menu";
+
+  const res = await injectRequest(app, {
+    method: "POST",
+    url: "/api/ai/chat",
+    headers: { Authorization: `Bearer ${sellerToken}` },
+    body: { messages: [{ role: "user", content: "I'm in the mood for burgers" }] },
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(state.lastModelConfig.tools, undefined);
+  assert.equal(state.fetchCalls.length, 0);
+});

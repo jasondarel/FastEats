@@ -203,3 +203,91 @@ export const isMenuAvailable = async (menuName, restaurantId) => {
   );
   return result.rowCount > 0;
 };
+
+export const searchMenusService = async (ownerId, filters = {}) => {
+  const conditions = [];
+  const params = [];
+  let paramIndex = 1;
+
+  if (ownerId !== undefined && ownerId !== null) {
+    conditions.push(`r.owner_id != $${paramIndex++}`);
+    params.push(ownerId);
+  }
+
+  if (filters.onlyAvailable !== false) {
+    conditions.push("m.is_available = true");
+  }
+
+  if (filters.onlyOpenRestaurants !== false) {
+    conditions.push("r.is_open = true");
+  }
+
+  if (filters.q) {
+    conditions.push(
+      `(m.menu_name ILIKE $${paramIndex} OR COALESCE(m.menu_description, '') ILIKE $${paramIndex})`
+    );
+    params.push(`%${filters.q}%`);
+    paramIndex++;
+  }
+
+  if (filters.category) {
+    conditions.push(`m.menu_category ILIKE $${paramIndex++}`);
+    params.push(`%${filters.category}%`);
+  }
+
+  if (filters.maxPrice !== undefined && filters.maxPrice !== null) {
+    conditions.push(`m.menu_price <= $${paramIndex++}`);
+    params.push(filters.maxPrice);
+  }
+
+  if (filters.restaurantId !== undefined && filters.restaurantId !== null) {
+    conditions.push(`m.restaurant_id = $${paramIndex++}`);
+    params.push(filters.restaurantId);
+  }
+
+  if (filters.city) {
+    conditions.push(`r.restaurant_city ILIKE $${paramIndex++}`);
+    params.push(filters.city);
+  }
+
+  if (filters.province) {
+    conditions.push(`r.restaurant_province ILIKE $${paramIndex++}`);
+    params.push(filters.province);
+  }
+
+  let query = `
+    SELECT
+      m.menu_id,
+      m.menu_name,
+      m.menu_description,
+      m.menu_category,
+      m.menu_price,
+      m.is_available,
+      m.restaurant_id,
+      r.restaurant_name,
+      r.is_open,
+      r.restaurant_city,
+      r.restaurant_district,
+      r.restaurant_province
+    FROM menu_item m
+    INNER JOIN restaurants r ON m.restaurant_id = r.restaurant_id
+  `;
+
+  if (conditions.length > 0) {
+    query += ` WHERE ${conditions.join(" AND ")}`;
+  }
+
+  query += " ORDER BY r.is_open DESC, m.is_available DESC, m.menu_price ASC, m.menu_name ASC";
+
+  const parsedLimit = Number.parseInt(filters.limit ?? "20", 10);
+  const boundedLimit =
+    Number.isInteger(parsedLimit) && parsedLimit > 0
+      ? Math.min(parsedLimit, 50)
+      : 20;
+
+  query += ` LIMIT $${paramIndex++}`;
+  params.push(boundedLimit);
+
+  const result = await pool.query(query, params);
+  return result.rows;
+};

@@ -71,12 +71,14 @@ const state = {
   restaurants: [],
   menus: [],
   lastGetRestaurantsCall: null,
+  lastSearchMenusCall: null,
 };
 
 const resetState = () => {
   state.restaurants = [];
   state.menus = [];
   state.lastGetRestaurantsCall = null;
+  state.lastSearchMenusCall = null;
 };
 
 process.env.JWT_SECRET = "test-resto-jwt-secret";
@@ -172,6 +174,10 @@ await mock.module(toServiceUrl("src/service/menuService.js"), {
       return m;
     },
     getMenusService: async () => state.menus,
+    searchMenusService: async (ownerId, filters) => {
+      state.lastSearchMenusCall = { ownerId, filters };
+      return state.menus;
+    },
     getMenuByRestaurantIdService: async (restaurantId) =>
       state.menus.filter((m) => m.restaurant_id === Number(restaurantId)),
     getMenuByMenuIdService: async (id) =>
@@ -295,4 +301,45 @@ test("POST /menu enforces seller role (403), creates menu (201), and PUT /update
   });
   assert.equal(availRes.status, 200);
   assert.equal(state.menus[0].is_available, false);
+});
+
+test("GET /menus/search validates filters, supports INTERNAL_API_KEY, and returns matching menus", async () => {
+  state.menus.push({
+    menu_id: 2,
+    menu_name: "Classic Beef Burger",
+    menu_category: "Foods",
+    menu_price: "42000.00",
+    is_available: true,
+    restaurant_id: 1,
+    restaurant_name: "Burger Barn",
+    is_open: true,
+  });
+
+  const badPrice = await injectRequest(app, {
+    method: "GET",
+    url: "/menus/search?maxPrice=-10",
+    headers: { Authorization: "Bearer test-internal-key" },
+  });
+  assert.equal(badPrice.status, 400);
+
+  const okRes = await injectRequest(app, {
+    method: "GET",
+    url: "/menus/search?q=%20burger%20&category=Foods&maxPrice=50000&city=Bandung&onlyAvailable=true&onlyOpenRestaurants=false&limit=15",
+    headers: { Authorization: "Bearer test-internal-key" },
+  });
+
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.json.menus.length, 1);
+  assert.deepEqual(state.lastSearchMenusCall, {
+    ownerId: undefined,
+    filters: {
+      q: "burger",
+      category: "Foods",
+      maxPrice: 50000,
+      city: "Bandung",
+      onlyAvailable: true,
+      onlyOpenRestaurants: false,
+      limit: 15,
+    },
+  });
 });

@@ -61,12 +61,12 @@ export const resolveClientAuth = (authState = {}) => {
 
 export const buildRoleContext = (role) => {
   if (role === "seller") {
-    return "User role: seller. Restaurant browsing is disabled for sellers; prefer seller-facing routes such as /order-list, /my-menu, /my-menu/:id/details, /manage-restaurant, /restaurant-dashboard, /chat.";
+    return "User role: seller. Restaurant and menu browsing is disabled for sellers; prefer seller-facing routes such as /order-list, /my-menu, /my-menu/:id/details, /manage-restaurant, /restaurant-dashboard, /chat.";
   }
   if (role === "user" || role === "customer") {
-    return "User role: buyer. Can browse restaurants and use buyer routes such as /home, /restaurant/:id/menu, /orders, /order-summary/:id, /cart, /menu-details/:id, /chat.";
+    return "User role: buyer. Can browse restaurants and menus and use buyer routes such as /home, /restaurant/:id/menu, /orders, /order-summary/:id, /cart, /menu-details/:id, /chat.";
   }
-  return "User role: guest (not logged in). Can ask about restaurants, and should be guided to /login to browse full menus or order.";
+  return "User role: guest (not logged in). Can ask about restaurants and dishes, and should be guided to /login to browse full menus or order.";
 };
 
 export const buildAiRequestHeaders = (token, extraHeaders = {}) => {

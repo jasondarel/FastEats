@@ -1,6 +1,8 @@
 import { SchemaType } from "@google/generative-ai";
 import {
   getRestaurantById,
+  getRestaurantMenu,
+  searchMenuItems,
   searchRestaurants,
 } from "../services/restaurantClient.js";
 
@@ -55,6 +57,67 @@ export const RESTAURANT_TOOLS = [
           required: ["restaurantId"],
         },
       },
+      {
+        name: "search_menu_items",
+        description:
+          "Search dishes and menu items across FastEats restaurants by keyword/craving (e.g. 'burger', 'ramen', 'coffee'), category, maxPrice, or city. Returns matching dishes with their restaurant name, open status, and price.",
+        parameters: {
+          type: SchemaType.OBJECT,
+          properties: {
+            query: {
+              type: SchemaType.STRING,
+              description: "Food keyword or craving (e.g. 'burger', 'spicy chicken', 'iced tea').",
+            },
+            category: {
+              type: SchemaType.STRING,
+              description: "Optional menu category filter (e.g. 'Foods', 'Drinks', 'Dessert').",
+            },
+            maxPrice: {
+              type: SchemaType.NUMBER,
+              description: "Optional maximum dish price filter.",
+            },
+            city: {
+              type: SchemaType.STRING,
+              description: "Optional restaurant city filter.",
+            },
+            province: {
+              type: SchemaType.STRING,
+              description: "Optional restaurant province filter.",
+            },
+            onlyAvailable: {
+              type: SchemaType.BOOLEAN,
+              description: "Whether to only include available dishes (default true).",
+            },
+            onlyOpenRestaurants: {
+              type: SchemaType.BOOLEAN,
+              description: "Whether to only include dishes from currently open restaurants (default true).",
+            },
+            limit: {
+              type: SchemaType.INTEGER,
+              description: "Maximum number of dishes to return (default 10, max 25).",
+            },
+          },
+        },
+      },
+      {
+        name: "get_restaurant_menu",
+        description:
+          "Get the menu items served by a specific restaurant using its numeric restaurantId.",
+        parameters: {
+          type: SchemaType.OBJECT,
+          properties: {
+            restaurantId: {
+              type: SchemaType.INTEGER,
+              description: "The numeric ID of the restaurant.",
+            },
+            availableOnly: {
+              type: SchemaType.BOOLEAN,
+              description: "Whether to only include available menu items (default true).",
+            },
+          },
+          required: ["restaurantId"],
+        },
+      },
     ],
   },
 ];
@@ -62,6 +125,8 @@ export const RESTAURANT_TOOLS = [
 const TOOL_HANDLERS = {
   search_restaurants: searchRestaurants,
   get_restaurant: getRestaurantById,
+  search_menu_items: searchMenuItems,
+  get_restaurant_menu: getRestaurantMenu,
 };
 
 export const executeRestaurantTool = async (name, args = {}) => {

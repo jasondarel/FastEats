@@ -7,7 +7,8 @@ import {
     updateMenuController,
     deleteMenuController,
     getMenuByRestoIdController,
-    updateAvailableMenuController
+    updateAvailableMenuController,
+    searchMenusController
 } from "../controller/menuController.js";
 import { fileURLToPath } from "url";
 import multerUpload from "../config/multerInit.js";
@@ -19,6 +20,7 @@ const router = express.Router();
 
 router.post("/menu", authMiddleware, upload.single("menuImage"), createMenuController);
 router.get("/menus", authMiddleware, getMenusController);
+router.get("/menus/search", authMiddleware, searchMenusController);
 router.get("/menu/:restaurantId", authMiddleware, getMenuByRestoIdController);
 router.get("/menu-by-id/:menuId", authMiddleware, getMenuByMenuIdController);
 router.put("/menu/:menuId", authMiddleware, upload.single("menuImage"), updateMenuController);

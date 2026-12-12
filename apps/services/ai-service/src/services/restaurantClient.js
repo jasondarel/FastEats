@@ -18,6 +18,20 @@ const toRestaurantSummary = (restaurant) => ({
   address: restaurant.restaurant_address || null,
 });
 
+const toMenuSummary = (item) => ({
+  menuId: item.menu_id,
+  name: item.menu_name,
+  description: item.menu_description || null,
+  category: item.menu_category || null,
+  price: Number(item.menu_price),
+  isAvailable: Boolean(item.is_available),
+  restaurantId: item.restaurant_id,
+  restaurantName: item.restaurant_name || null,
+  restaurantIsOpen:
+    item.is_open !== undefined ? Boolean(item.is_open) : undefined,
+  restaurantCity: item.restaurant_city || undefined,
+});
+
 const fetchJson = async (urlPath) => {
   const { baseUrl, internalApiKey, timeoutMs } = getConfig();
   if (!internalApiKey) {
@@ -114,5 +128,109 @@ export const getRestaurantById = async ({ restaurantId } = {}) => {
 
   return {
     restaurant: toRestaurantSummary(result.data.restaurant),
+  };
+};
+
+export const searchMenuItems = async ({
+  query,
+  category,
+  maxPrice,
+  city,
+  province,
+  restaurantId,
+  onlyAvailable = true,
+  onlyOpenRestaurants = true,
+  limit,
+} = {}) => {
+  const params = new URLSearchParams();
+  if (typeof query === "string" && query.trim()) params.set("q", query.trim());
+  if (typeof category === "string" && category.trim()) params.set("category", category.trim());
+  if (typeof city === "string" && city.trim()) params.set("city", city.trim());
+  if (typeof province === "string" && province.trim()) params.set("province", province.trim());
+
+  if (maxPrice !== undefined && maxPrice !== null) {
+    const parsedPrice = Number(maxPrice);
+    if (Number.isFinite(parsedPrice) && parsedPrice > 0) {
+      params.set("maxPrice", String(parsedPrice));
+    }
+  }
+
+  if (restaurantId !== undefined && restaurantId !== null) {
+    const parsedId = Number.parseInt(restaurantId, 10);
+    if (Number.isInteger(parsedId) && parsedId > 0) {
+      params.set("restaurantId", String(parsedId));
+    }
+  }
+
+  if (typeof onlyAvailable === "boolean") {
+    params.set("onlyAvailable", String(onlyAvailable));
+  }
+  if (typeof onlyOpenRestaurants === "boolean") {
+    params.set("onlyOpenRestaurants", String(onlyOpenRestaurants));
+  }
+
+  const parsedLimit = Number.parseInt(limit, 10);
+  const boundedLimit =
+    Number.isInteger(parsedLimit) && parsedLimit > 0
+      ? Math.min(parsedLimit, MAX_LIMIT)
+      : DEFAULT_LIMIT;
+  params.set("limit", String(boundedLimit));
+
+  const result = await fetchJson(`/menus/search?${params.toString()}`);
+  if (!result.ok) {
+    return { error: result.error, items: [] };
+  }
+
+  const rows = Array.isArray(result.data?.menus) ? result.data.menus : [];
+  const items = rows.slice(0, boundedLimit).map(toMenuSummary);
+  return {
+    count: items.length,
+    items,
+  };
+};
+
+export const getRestaurantMenu = async ({
+  restaurantId,
+  availableOnly = true,
+} = {}) => {
+  const id = Number.parseInt(restaurantId, 10);
+  if (!Number.isInteger(id) || id <= 0) {
+    return { error: "restaurantId must be a positive integer." };
+  }
+
+  const [restaurantResult, menuResult] = await Promise.all([
+    fetchJson(`/restaurant/${id}`),
+    fetchJson(`/menu/${id}`),
+  ]);
+
+  if (!restaurantResult.ok) {
+    return { error: restaurantResult.error };
+  }
+  if (!restaurantResult.data?.restaurant) {
+    return { error: "Restaurant not found." };
+  }
+  if (!menuResult.ok) {
+    return { error: menuResult.error };
+  }
+
+  const rawMenus = Array.isArray(menuResult.data?.menus) ? menuResult.data.menus : [];
+  const filteredMenus =
+    availableOnly === false
+      ? rawMenus
+      : rawMenus.filter((item) => Boolean(item.is_available));
+
+  const items = filteredMenus.slice(0, MAX_LIMIT).map((item) => ({
+    menuId: item.menu_id,
+    name: item.menu_name,
+    description: item.menu_description || null,
+    category: item.menu_category || null,
+    price: Number(item.menu_price),
+    isAvailable: Boolean(item.is_available),
+  }));
+
+  return {
+    restaurant: toRestaurantSummary(restaurantResult.data.restaurant),
+    count: items.length,
+    items,
   };
 };

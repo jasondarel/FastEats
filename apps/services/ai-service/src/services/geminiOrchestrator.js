@@ -10,7 +10,7 @@ const MAX_TOOL_ROUNDS = 4;
 const generationConfig = {
   temperature: 0.4,
   topP: 0.8,
-  maxOutputTokens: 768,
+  maxOutputTokens: 1024,
 };
 
 export const getGeminiClient = () => {
@@ -86,11 +86,11 @@ const buildSystemInstruction = (systemOverlays, callerContext) => {
 
   if (callerContext?.isSeller) {
     parts.push(
-      "Access rule: This user is logged in as a restaurant owner (seller). Restaurant search and browsing other restaurants are disabled for seller accounts. Focus strictly on seller management routes and site help."
+      "Access rule: This user is logged in as a restaurant owner (seller). Restaurant and menu discovery tools for browsing other restaurants are disabled for seller accounts. Focus strictly on seller management routes and site help."
     );
   } else if (callerContext?.isGuest) {
     parts.push(
-      "Access rule: This user is not logged in (guest). You may look up and share restaurant information, but do not emit GOTO:/restaurant/<id>/menu or GOTO:/home because those routes require login—advise them to sign in at /login if they want to open a menu or order."
+      "Access rule: This user is not logged in (guest). You may look up and share restaurant and menu recommendations, but do not emit GOTO:/restaurant/<id>/menu, GOTO:/menu-details/<id>, or GOTO:/home because those routes require login—advise them to sign in at /login if they want to open a menu or order."
     );
   }
 
