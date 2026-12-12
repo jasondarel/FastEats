@@ -1,6 +1,11 @@
 import { GoogleGenerativeAI, FunctionCallingMode } from "@google/generative-ai";
 import systemPrompt from "../../ai/systemPrompt.js";
 import { RESTAURANT_TOOLS, executeRestaurantTool } from "../ai/tools.js";
+import {
+  evaluateScopeGuard,
+  OFF_TOPIC_REFUSAL,
+  sanitizeReplyNavigation,
+} from "./scopeGuard.js";
 
 const MAX_MESSAGES = 12;
 const MAX_TOTAL_CHARS = 8000;
@@ -8,7 +13,7 @@ const MAX_SINGLE_MESSAGE = 2000;
 const MAX_TOOL_ROUNDS = 4;
 
 const generationConfig = {
-  temperature: 0.4,
+  temperature: 0.15,
   topP: 0.8,
   maxOutputTokens: 1024,
 };
@@ -77,12 +82,8 @@ export const trimMessages = (messages) => {
   return trimmed;
 };
 
-const buildSystemInstruction = (systemOverlays, callerContext) => {
+const buildSystemInstruction = (callerContext) => {
   const parts = [systemPrompt];
-
-  if (systemOverlays) {
-    parts.push(systemOverlays);
-  }
 
   if (callerContext?.isSeller) {
     parts.push(
@@ -91,6 +92,10 @@ const buildSystemInstruction = (systemOverlays, callerContext) => {
   } else if (callerContext?.isGuest) {
     parts.push(
       "Access rule: This user is not logged in (guest). You may look up and share restaurant and menu recommendations, but do not emit GOTO:/restaurant/<id>/menu, GOTO:/menu-details/<id>, or GOTO:/home because those routes require login—advise them to sign in at /login if they want to open a menu or order."
+    );
+  } else {
+    parts.push(
+      "Access rule: This user is logged in as a buyer. You may use restaurant and menu tools and buyer routes such as /home, /restaurant/<id>/menu, /menu-details/<id>, /cart, /orders, and /order-summary/<id>."
     );
   }
 
@@ -102,11 +107,6 @@ export const generateAssistantReply = async ({
   trimmedMessages,
   callerContext,
 }) => {
-  const systemOverlays = trimmedMessages
-    .filter((msg) => msg.role === "system")
-    .map((msg) => msg.content)
-    .join("\n\n");
-
   const contents = trimmedMessages
     .filter((msg) => msg.role !== "system")
     .map((msg) => ({
@@ -120,12 +120,21 @@ export const generateAssistantReply = async ({
     throw err;
   }
 
+  const guardResult = await evaluateScopeGuard({
+    genAI,
+    contents,
+    callerContext,
+  });
+  if (!guardResult.inScope) {
+    return OFF_TOPIC_REFUSAL;
+  }
+
   const allowRestaurantTools = Boolean(callerContext?.canBrowseRestaurants);
   const modelName = process.env.GEMINI_MODEL || "models/gemini-flash-latest";
 
   const modelConfig = {
     model: modelName,
-    systemInstruction: buildSystemInstruction(systemOverlays, callerContext),
+    systemInstruction: buildSystemInstruction(callerContext),
   };
 
   if (allowRestaurantTools) {
@@ -136,7 +145,7 @@ export const generateAssistantReply = async ({
 
   if (!allowRestaurantTools) {
     const result = await model.generateContent({ contents, generationConfig });
-    return result.response?.text?.() || "";
+    return sanitizeReplyNavigation(result.response?.text?.() || "", callerContext);
   }
 
   const conversation = [...contents];
@@ -149,7 +158,7 @@ export const generateAssistantReply = async ({
 
     const functionCalls = result.response?.functionCalls?.() || [];
     if (!functionCalls.length) {
-      return result.response?.text?.() || "";
+      return sanitizeReplyNavigation(result.response?.text?.() || "", callerContext);
     }
 
     const modelContent = result.response?.candidates?.[0]?.content || {
@@ -181,5 +190,8 @@ export const generateAssistantReply = async ({
     },
   });
 
-  return finalResult.response?.text?.() || "";
+  return sanitizeReplyNavigation(
+    finalResult.response?.text?.() || "",
+    callerContext
+  );
 };
