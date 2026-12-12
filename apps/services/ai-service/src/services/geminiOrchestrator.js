@@ -8,7 +8,7 @@ const MAX_SINGLE_MESSAGE = 2000;
 const MAX_TOOL_ROUNDS = 4;
 
 const generationConfig = {
-  temperature: 0.4,
+  temperature: 0.15,
   topP: 0.8,
   maxOutputTokens: 1024,
 };
