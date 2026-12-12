@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --experimental-test-module-mocks --test \"test/**/*.test.js\"",
     "dev": "cross-env NODE_ENV=development nodemon src/server.js",
     "check-types": "echo 'No type checking configured'",
     "prod": "cross-env NODE_ENV=production node src/server.js",
