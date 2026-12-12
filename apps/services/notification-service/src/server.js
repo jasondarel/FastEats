@@ -1,4 +1,4 @@
-import express from "express";
+import app from "./app.js";
 import logger from "./config/loggerInit.js";
 import startOrderPreparingConsumer from "./service/order-service/orderPreparingConsumer.js";
 import startEmailVerificationConsumer from "./service/user-service/emailValidationConsumer.js";
@@ -8,13 +8,6 @@ import startResetPasswordConsumer from "./service/user-service/emailResetPasswor
 
 envInit();
 logger.info(`Using ${process.env.NODE_ENV} mode`);
-
-const app = express();
-app.use(express.json());
-
-app.get("/", (req, res) => {
-  res.send("📩 Email Verification Consumer Running...");
-});
 
 const PORT = process.env.PORT || 4000;
 
