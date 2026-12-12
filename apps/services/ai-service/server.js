@@ -1,11 +1,11 @@
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
+import envInit from "./src/config/envInit.js";
 import aiRouter from "./routes/ai.js";
 import aiStreamRouter from "./routes/aiStream.js";
 import logger from "./src/config/loggerInit.js";
 
-dotenv.config();
+envInit();
 
 const app = express();
 
