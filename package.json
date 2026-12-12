@@ -4,6 +4,10 @@
     "turbo": "^2.5.3"
   },
   "private": true,
+  "scripts": {
+    "test": "npm test --workspaces --if-present",
+    "test:smoke": "node scripts/smoke-test.mjs"
+  },
   "workspaces": [
     "apps/services/user-service",
     "apps/services/chat-service",

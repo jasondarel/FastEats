@@ -1,15 +1,10 @@
-import express from "express";
-import cors from "cors";
-import { chatRoutes } from "./route/chatRoutes.js";
+import app from "./app.js";
 import { initializeCollections } from "./config/collectionsInit.js";
 import { connectDatabase, testDatabase } from "./config/dbInit.js";
-import { fileURLToPath } from 'url';
-import { dirname } from 'path';
 import logger from "./config/loggerInit.js";
 import envInit from "./config/envInit.js";
 import { Server as SocketIOServer } from "socket.io";
 import http from "http";
-import path from "path";
 import mongoose from "mongoose";
 import socketAuthMiddleware from "./middleware/socketAuthMiddleware.js";
 import { authorizeChatParticipantService } from "./service/chatService.js";
@@ -18,14 +13,6 @@ import { getUserRoom } from "./util/chatRealtime.js";
 envInit();
 logger.info(`Using ${process.env.NODE_ENV} mode`);
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-const app = express();
-app.use(express.json());
-app.use("/uploads/chat", express.static(path.join(__dirname, "uploads", "chat")));
-
-app.use(express.urlencoded({ extended: true }));
 const PORT = process.env.PORT;
 
 const server = http.createServer(app);
@@ -143,14 +130,6 @@ io.on("connection", (socket) => {
     );
   });
 });
-
-app.use(cors({
-  origin: [process.env.CLIENT_URL], 
-  methods: ["GET", "POST", "PUT", "DELETE", "PATCH"],
-  allowedHeaders: ["Content-Type", "Authorization"],
-  credentials: true
-}));
-app.use("/", chatRoutes);
 
 (async () => {
   try {
