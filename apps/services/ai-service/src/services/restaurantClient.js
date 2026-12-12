@@ -1,12 +1,68 @@
 const DEFAULT_TIMEOUT_MS = 4000;
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 25;
+const DEFAULT_CACHE_TTL_MS = 30000;
+const DEFAULT_CACHE_MAX_ENTRIES = 100;
+
+const responseCache = new Map();
+const inFlightRequests = new Map();
+
+const parseNonNegativeInt = (raw, fallback) => {
+  if (raw === undefined || raw === null || raw === "") {
+    return fallback;
+  }
+  const parsed = Number.parseInt(String(raw), 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
+};
 
 const getConfig = () => ({
   baseUrl: (process.env.RESTAURANT_SERVICE_URL || "http://localhost:5003").replace(/\/+$/, ""),
   internalApiKey: process.env.INTERNAL_API_KEY || "",
   timeoutMs: Number.parseInt(process.env.AI_TOOL_TIMEOUT_MS || "", 10) || DEFAULT_TIMEOUT_MS,
+  cacheTtlMs: parseNonNegativeInt(process.env.AI_CACHE_TTL_MS, DEFAULT_CACHE_TTL_MS),
+  cacheMaxEntries: parseNonNegativeInt(
+    process.env.AI_CACHE_MAX_ENTRIES,
+    DEFAULT_CACHE_MAX_ENTRIES
+  ),
 });
+
+export const clearRestaurantCache = () => {
+  responseCache.clear();
+  inFlightRequests.clear();
+};
+
+const getCachedEntry = (key) => {
+  const entry = responseCache.get(key);
+  if (!entry) {
+    return null;
+  }
+  if (Date.now() >= entry.expiresAt) {
+    responseCache.delete(key);
+    return null;
+  }
+  // Touch key to keep recently used entries warm on bounded eviction.
+  responseCache.delete(key);
+  responseCache.set(key, entry);
+  return entry.value;
+};
+
+const setCachedEntry = (key, value, ttlMs, maxEntries) => {
+  if (ttlMs <= 0 || maxEntries <= 0) {
+    return;
+  }
+  if (responseCache.has(key)) {
+    responseCache.delete(key);
+  } else if (responseCache.size >= maxEntries) {
+    const oldestKey = responseCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      responseCache.delete(oldestKey);
+    }
+  }
+  responseCache.set(key, {
+    value,
+    expiresAt: Date.now() + ttlMs,
+  });
+};
 
 const toRestaurantSummary = (restaurant) => ({
   restaurantId: restaurant.restaurant_id,
@@ -33,7 +89,7 @@ const toMenuSummary = (item) => ({
 });
 
 const fetchJson = async (urlPath) => {
-  const { baseUrl, internalApiKey, timeoutMs } = getConfig();
+  const { baseUrl, internalApiKey, timeoutMs, cacheTtlMs, cacheMaxEntries } = getConfig();
   if (!internalApiKey) {
     return {
       ok: false,
@@ -42,38 +98,66 @@ const fetchJson = async (urlPath) => {
     };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const response = await fetch(`${baseUrl}${urlPath}`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${internalApiKey}`,
-        "Content-Type": "application/json",
-      },
-      signal: controller.signal,
-    });
-
-    const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      return {
-        ok: false,
-        status: response.status,
-        error: data?.message || data?.error || `Request failed with status ${response.status}`,
-      };
+  const fullUrl = `${baseUrl}${urlPath}`;
+  if (cacheTtlMs > 0) {
+    const cached = getCachedEntry(fullUrl);
+    if (cached) {
+      return cached;
     }
-
-    return { ok: true, status: response.status, data };
-  } catch (error) {
-    const message =
-      error?.name === "AbortError"
-        ? "Restaurant service request timed out."
-        : "Unable to reach restaurant service.";
-    return { ok: false, status: 503, error: message };
-  } finally {
-    clearTimeout(timer);
   }
+
+  const existingInFlight = inFlightRequests.get(fullUrl);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const requestPromise = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const response = await fetch(fullUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${internalApiKey}`,
+          "Content-Type": "application/json",
+        },
+        signal: controller.signal,
+      });
+
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        return {
+          ok: false,
+          status: response.status,
+          error: data?.message || data?.error || `Request failed with status ${response.status}`,
+        };
+      }
+
+      const result = { ok: true, status: response.status, data };
+      setCachedEntry(fullUrl, result, cacheTtlMs, cacheMaxEntries);
+      return result;
+    } catch (error) {
+      const message =
+        error?.name === "AbortError"
+          ? "Restaurant service request timed out."
+          : "Unable to reach restaurant service.";
+      return { ok: false, status: 503, error: message };
+    } finally {
+      clearTimeout(timer);
+      inFlightRequests.delete(fullUrl);
+    }
+  })();
+
+  inFlightRequests.set(fullUrl, requestPromise);
+  return requestPromise;
+};
+
+const resolveLimit = (limit) => {
+  const parsedLimit = Number.parseInt(limit, 10);
+  return Number.isInteger(parsedLimit) && parsedLimit > 0
+    ? Math.min(parsedLimit, MAX_LIMIT)
+    : DEFAULT_LIMIT;
 };
 
 export const searchRestaurants = async ({
@@ -91,11 +175,7 @@ export const searchRestaurants = async ({
   if (typeof district === "string" && district.trim()) params.set("district", district.trim());
   if (typeof isOpen === "boolean") params.set("isOpen", String(isOpen));
 
-  const parsedLimit = Number.parseInt(limit, 10);
-  const boundedLimit =
-    Number.isInteger(parsedLimit) && parsedLimit > 0
-      ? Math.min(parsedLimit, MAX_LIMIT)
-      : DEFAULT_LIMIT;
+  const boundedLimit = resolveLimit(limit);
   params.set("limit", String(boundedLimit));
 
   const result = await fetchJson(`/restaurants?${params.toString()}`);
@@ -169,11 +249,7 @@ export const searchMenuItems = async ({
     params.set("onlyOpenRestaurants", String(onlyOpenRestaurants));
   }
 
-  const parsedLimit = Number.parseInt(limit, 10);
-  const boundedLimit =
-    Number.isInteger(parsedLimit) && parsedLimit > 0
-      ? Math.min(parsedLimit, MAX_LIMIT)
-      : DEFAULT_LIMIT;
+  const boundedLimit = resolveLimit(limit);
   params.set("limit", String(boundedLimit));
 
   const result = await fetchJson(`/menus/search?${params.toString()}`);

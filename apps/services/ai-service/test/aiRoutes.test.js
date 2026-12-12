@@ -156,9 +156,13 @@ await mock.module("@google/generative-ai", {
 
 process.env.AI_RATE_LIMIT_MAX = "100";
 const { createApp } = await import(toServiceUrl("app.js"));
+const { clearRestaurantCache } = await import(
+  toServiceUrl("src/services/restaurantClient.js")
+);
 const app = createApp();
 
 beforeEach(() => {
+  clearRestaurantCache();
   resetState();
 });
 
