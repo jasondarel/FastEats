@@ -70,11 +70,13 @@ const injectRequest = (app, { method = "GET", url = "/", headers = {}, body = nu
 const state = {
   restaurants: [],
   menus: [],
+  lastGetRestaurantsCall: null,
 };
 
 const resetState = () => {
   state.restaurants = [];
   state.menus = [];
+  state.lastGetRestaurantsCall = null;
 };
 
 process.env.JWT_SECRET = "test-resto-jwt-secret";
@@ -133,7 +135,10 @@ await mock.module(toServiceUrl("src/service/restaurantService.js"), {
       state.restaurants.push(r);
       return r;
     },
-    getRestaurantsService: async () => state.restaurants,
+    getRestaurantsService: async (ownerId, filters) => {
+      state.lastGetRestaurantsCall = { ownerId, filters };
+      return state.restaurants;
+    },
     getRestaurantByRestaurantIdService: async (id) =>
       state.restaurants.find((r) => r.restaurant_id === Number(id)) ?? null,
     getRestaurantByOwnerIdService: async (ownerId) =>
@@ -238,6 +243,28 @@ test("GET /restaurants enforces authMiddleware (401/403) and returns restaurants
   });
   assert.equal(okRes.status, 200);
   assert.equal(okRes.json.restaurants.length, 1);
+});
+
+test("GET /restaurants supports INTERNAL_API_KEY and passes search/open/limit filters", async () => {
+  state.restaurants.push({ restaurant_id: 1, owner_id: 10, restaurant_name: "Burger House", is_open: true });
+
+  const res = await injectRequest(app, {
+    method: "GET",
+    url: "/restaurants?q=%20Burger%20&isOpen=true&city=Bandung&limit=999",
+    headers: { Authorization: "Bearer test-internal-key" },
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.json.restaurants.length, 1);
+  assert.deepEqual(state.lastGetRestaurantsCall, {
+    ownerId: undefined,
+    filters: {
+      city: "Bandung",
+      q: "Burger",
+      isOpen: true,
+      limit: 50,
+    },
+  });
 });
 
 test("POST /menu enforces seller role (403), creates menu (201), and PUT /update-available toggles availability", async () => {

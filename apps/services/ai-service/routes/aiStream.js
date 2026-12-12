@@ -1,90 +1,25 @@
 import express from "express";
 import rateLimit from "express-rate-limit";
-import { GoogleGenerativeAI } from "@google/generative-ai";
-import systemPrompt from "../ai/systemPrompt.js";
+import {
+  generateAssistantReply,
+  getGeminiClient,
+  sanitizeMessages,
+  trimMessages,
+} from "../src/services/geminiOrchestrator.js";
+import { resolveCallerContext } from "../src/utils/authContext.js";
 
 const aiStreamRouter = express.Router();
 
 const limiter = rateLimit({
   windowMs: 60 * 1000,
-  limit: 10,
+  limit: Number.parseInt(process.env.AI_RATE_LIMIT_MAX || "", 10) || 10,
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => req.ip || "global",
 });
 
-aiStreamRouter.use(limiter);
-
-const MAX_MESSAGES = 12;
-const MAX_TOTAL_CHARS = 8000;
-const MAX_SINGLE_MESSAGE = 2000;
-
-const generationConfig = {
-  temperature: 0.4,
-  topP: 0.8,
-  maxOutputTokens: 512,
-};
-
-const getClient = () => {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) {
-    return null;
-  }
-  return new GoogleGenerativeAI(key);
-};
-
-const asGeminiRole = (role) => (role === "assistant" ? "model" : "user");
-
-const sanitizeMessages = (messages = []) => {
-  if (!Array.isArray(messages)) {
-    return { error: "messages must be an array" };
-  }
-
-  const normalized = [];
-
-  for (const entry of messages) {
-    if (!entry || typeof entry !== "object") {
-      return { error: "each message must be an object" };
-    }
-
-    const { role, content } = entry;
-    if (!role || !["user", "assistant", "system"].includes(role)) {
-      return { error: "invalid message role" };
-    }
-    if (typeof content !== "string") {
-      return { error: "message content must be a string" };
-    }
-    if (!content.trim()) {
-      continue;
-    }
-    if (content.length > MAX_SINGLE_MESSAGE) {
-      return { error: `message content exceeds ${MAX_SINGLE_MESSAGE} characters` };
-    }
-    normalized.push({ role, content: content.trim() });
-  }
-
-  return { messages: normalized };
-};
-
-const trimMessages = (messages) => {
-  let totalChars = 0;
-  const trimmed = [];
-
-  for (let i = messages.length - 1; i >= 0 && trimmed.length < MAX_MESSAGES; i -= 1) {
-    const msg = messages[i];
-    const nextTotal = totalChars + msg.content.length;
-    if (nextTotal > MAX_TOTAL_CHARS) {
-      break;
-    }
-    trimmed.unshift(msg);
-    totalChars = nextTotal;
-  }
-
-  return trimmed;
-};
-
-aiStreamRouter.post("/stream", async (req, res) => {
-  const genAI = getClient();
+aiStreamRouter.post("/stream", limiter, async (req, res) => {
+  const genAI = getGeminiClient();
 
   if (!genAI) {
     return res.status(500).json({ error: "AI service unavailable" });
@@ -105,16 +40,15 @@ aiStreamRouter.post("/stream", async (req, res) => {
     .map((msg) => msg.content)
     .join("\n\n");
 
-  const chatHistory = trimmedMessages
-    .filter((msg) => msg.role !== "system")
-    .map((msg) => ({
-      role: asGeminiRole(msg.role),
-      parts: [{ text: msg.content }],
-    }));
-
-  if (!chatHistory.length) {
+  const hasUserOrAssistant = trimmedMessages.some((msg) => msg.role !== "system");
+  if (!hasUserOrAssistant) {
     return res.status(400).json({ error: "user or assistant messages required" });
   }
+
+  const callerContext = resolveCallerContext({
+    authHeader: req.headers.authorization,
+    systemOverlays,
+  });
 
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -133,13 +67,11 @@ aiStreamRouter.post("/stream", async (req, res) => {
   req.on("close", closeStream);
 
   try {
-    const model = genAI.getGenerativeModel({
-      model: "gemini-1.5-flash",
-      systemInstruction: [systemPrompt, systemOverlays].filter(Boolean).join("\n\n"),
+    const reply = await generateAssistantReply({
+      genAI,
+      trimmedMessages,
+      callerContext,
     });
-
-    const result = await model.generateContent({ contents: chatHistory, generationConfig });
-    const reply = result.response?.text?.() || "";
 
     if (!reply.trim()) {
       res.write("data: Unable to produce a response right now.\n\n");
