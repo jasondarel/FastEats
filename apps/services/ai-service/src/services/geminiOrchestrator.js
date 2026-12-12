@@ -77,12 +77,8 @@ export const trimMessages = (messages) => {
   return trimmed;
 };
 
-const buildSystemInstruction = (systemOverlays, callerContext) => {
+const buildSystemInstruction = (callerContext) => {
   const parts = [systemPrompt];
-
-  if (systemOverlays) {
-    parts.push(systemOverlays);
-  }
 
   if (callerContext?.isSeller) {
     parts.push(
@@ -91,6 +87,10 @@ const buildSystemInstruction = (systemOverlays, callerContext) => {
   } else if (callerContext?.isGuest) {
     parts.push(
       "Access rule: This user is not logged in (guest). You may look up and share restaurant and menu recommendations, but do not emit GOTO:/restaurant/<id>/menu, GOTO:/menu-details/<id>, or GOTO:/home because those routes require login—advise them to sign in at /login if they want to open a menu or order."
+    );
+  } else {
+    parts.push(
+      "Access rule: This user is logged in as a buyer. You may use restaurant and menu tools and buyer routes such as /home, /restaurant/<id>/menu, /menu-details/<id>, /cart, /orders, and /order-summary/<id>."
     );
   }
 
@@ -102,11 +102,6 @@ export const generateAssistantReply = async ({
   trimmedMessages,
   callerContext,
 }) => {
-  const systemOverlays = trimmedMessages
-    .filter((msg) => msg.role === "system")
-    .map((msg) => msg.content)
-    .join("\n\n");
-
   const contents = trimmedMessages
     .filter((msg) => msg.role !== "system")
     .map((msg) => ({
@@ -125,7 +120,7 @@ export const generateAssistantReply = async ({
 
   const modelConfig = {
     model: modelName,
-    systemInstruction: buildSystemInstruction(systemOverlays, callerContext),
+    systemInstruction: buildSystemInstruction(callerContext),
   };
 
   if (allowRestaurantTools) {
