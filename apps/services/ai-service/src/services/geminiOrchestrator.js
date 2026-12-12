@@ -168,7 +168,7 @@ export const generateAssistantReply = async ({
     );
 
     conversation.push({
-      role: "function",
+      role: "user",
       parts: toolResponses,
     });
   }

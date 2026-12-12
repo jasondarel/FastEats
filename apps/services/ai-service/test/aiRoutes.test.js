@@ -291,7 +291,7 @@ test("POST /api/ai/chat runs restaurant lookup tools for guests (non-logged-in)"
   // Second Gemini call receives the functionResponse without noisy owner_id
   assert.equal(state.generateInputs.length, 2);
   const fnTurn = state.generateInputs[1].contents.at(-1);
-  assert.equal(fnTurn.role, "function");
+  assert.equal(fnTurn.role, "user");
   assert.equal(fnTurn.parts[0].functionResponse.name, "search_restaurants");
   assert.deepEqual(fnTurn.parts[0].functionResponse.response.restaurants[0], {
     restaurantId: 12,
