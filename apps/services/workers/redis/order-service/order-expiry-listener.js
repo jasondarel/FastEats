@@ -55,7 +55,7 @@ const setupOrderExpiryListener = () => {
     logger.info(`⏰ Order expired: ${orderId}`);
 
     try {
-      const order = await cancelExpiredOrder(orderId);
+      const order = await cancelExpiredOrder(orderId, "ttl_expired");
       if (order) {
         logger.info(`✅ Order ${orderId} status updated to cancelled`);
       } else {

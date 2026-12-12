@@ -18,6 +18,7 @@ export const ORDER_ROUTING_KEYS = {
   PAYMENT_SETTLED: process.env.ORDER_PAYMENT_SETTLED_ROUTE || "order.payment.settled",
   DELIVERING: process.env.ORDER_DELIVERING_ROUTE || "order.delivering",
   COMPLETED: process.env.ORDER_COMPLETED_ROUTE || "order.completed",
+  CANCEL_MIDTRANS: process.env.ORDER_CANCEL_MIDTRANS_ROUTE || "order.cancel.midtrans",
 };
 
 export const NOTIFICATION_ROUTING_KEYS = {
@@ -30,6 +31,7 @@ export const ORDER_QUEUES = [
   { name: process.env.ORDER_PAYMENT_SETTLED_QUEUE || "order_payment_settled_queue", routingKey: ORDER_ROUTING_KEYS.PAYMENT_SETTLED },
   { name: process.env.ORDER_DELIVERING_QUEUE || "order_delivering_queue", routingKey: ORDER_ROUTING_KEYS.DELIVERING },
   { name: process.env.ORDER_COMPLETED_QUEUE || "order_completed_queue", routingKey: ORDER_ROUTING_KEYS.COMPLETED },
+  { name: process.env.ORDER_CANCEL_MIDTRANS_QUEUE || "order_cancel_midtrans_queue", routingKey: ORDER_ROUTING_KEYS.CANCEL_MIDTRANS },
 ];
 
 const EXCHANGE_TYPE = "direct";

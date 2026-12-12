@@ -5,6 +5,7 @@ import { startPaymentCreateWorker } from "./rabbitmq/order-service/paymentCreate
 import { startPaymentSettledWorker } from "./rabbitmq/order-service/paymentSettledWorker.js";
 import { startOrderDeliveringWorker } from "./rabbitmq/order-service/orderDeliveringWorker.js";
 import { startOrderCompletedWorker } from "./rabbitmq/order-service/orderCompletedWorker.js";
+import { startMidtransCancelWorker } from "./rabbitmq/order-service/midtransCancelWorker.js";
 import { rabbitMQInit, onRabbitMQReady } from "./config/rabbitMQInit.js";
 import { redisInit } from "./config/redisInit.js";
 import logger from "./config/loggerInit.js";
@@ -14,6 +15,7 @@ const ORDER_CONSUMERS = [
   startPaymentSettledWorker,
   startOrderDeliveringWorker,
   startOrderCompletedWorker,
+  startMidtransCancelWorker,
 ];
 
 (async () => {

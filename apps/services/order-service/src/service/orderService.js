@@ -1,6 +1,7 @@
 import pool from "../config/dbInit.js";
 import {
   COMPLETED_ORDER_ROUTING_KEY,
+  ORDER_CANCEL_MIDTRANS_ROUTING_KEY,
   ORDER_COMPLETED_ROUTING_KEY,
   ORDER_DELIVERING_ROUTING_KEY,
   PAYMENT_CREATE_ROUTING_KEY,
@@ -195,12 +196,72 @@ export const payOrderService = async (orderId) => {
   return result.rows[0];
 };
 
-export const cancelOrderService = async (orderId) => {
+export const cancelOrderService = async (orderId, reason = "user_cancelled") => {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const existingResult = await client.query(
+      `SELECT status
+       FROM orders
+       WHERE order_id = $1
+       FOR UPDATE`,
+      [orderId]
+    );
+    const existingOrder = existingResult.rows[0];
+    if (!existingOrder || !["Waiting", "Pending"].includes(existingOrder.status)) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    const updateResult = await client.query(
+      `UPDATE orders
+       SET status = 'Cancelled', updated_at = NOW()
+       WHERE order_id = $1 AND status IN ('Waiting', 'Pending')
+       RETURNING *`,
+      [orderId]
+    );
+
+    const cancelledOrder = updateResult.rows[0];
+    if (!cancelledOrder) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    await client.query(
+      `INSERT INTO order_jobs (order_id, payload, routing_key)
+       VALUES ($1, $2, $3)`,
+      [
+        cancelledOrder.order_id,
+        {
+          order_id: cancelledOrder.order_id,
+          previous_status: existingOrder.status,
+          reason,
+        },
+        ORDER_CANCEL_MIDTRANS_ROUTING_KEY,
+      ]
+    );
+
+    await client.query("COMMIT");
+    return cancelledOrder;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+export const cancelOrderFromWebhookService = async (orderId) => {
   const result = await pool.query(
-    "update orders set status = 'Cancelled' where order_id = $1 RETURNING *",
+    `UPDATE orders
+     SET status = 'Cancelled', updated_at = NOW()
+     WHERE order_id = $1 AND status IN ('Waiting', 'Pending')
+     RETURNING *`,
     [orderId]
   );
-  return result.rows[0];
+  return result.rows[0] ?? null;
 };
 
 export const deliverOrderService = async (orderId) => {
@@ -291,10 +352,13 @@ export const createOrderCompletedJobService = async (
 
 export const pendingOrderService = async (orderId) => {
   const result = await pool.query(
-    "update orders set status = 'Pending' where order_id = $1 RETURNING *",
+    `UPDATE orders
+     SET status = 'Pending', updated_at = NOW()
+     WHERE order_id = $1 AND status = 'Waiting'
+     RETURNING *`,
     [orderId]
   );
-  return result.rows[0];
+  return result.rows[0] ?? null;
 };
 
 export const saveSnapTokenService = async (orderId, snapToken) => {

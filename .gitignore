@@ -26,3 +26,6 @@ dist-ssr
 .env
 .env.*
 .turbo/
+
+# Local planning docs
+docs/plans/

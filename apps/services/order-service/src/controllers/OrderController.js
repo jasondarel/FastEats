@@ -4,6 +4,7 @@ import axios from "axios";
 import camelize from "camelize";
 import pool from "../config/dbInit.js";
 import {
+  cancelOrderFromWebhookService,
   cancelOrderService,
   createOrderDeliveringJobService,
   createOrderCompletedJobService,
@@ -88,6 +89,28 @@ const armOrderExpiry = async (orderId, status = "pending") => {
     );
   } catch (error) {
     logger.error(`❌ Failed to set expiry TTL for order ${orderId}:`, error);
+  }
+};
+
+const disarmOrderExpiry = async (orderId) => {
+  try {
+    const redisClient = getRedisClient();
+    if (!redisClient) return;
+
+    await redisClient.del(`order:${orderId}`);
+  } catch (error) {
+    logger.error(`❌ Failed to delete expiry TTL for order ${orderId}:`, error);
+  }
+};
+
+const parseJsonArrayField = (rawValue) => {
+  if (Array.isArray(rawValue)) return rawValue;
+  if (typeof rawValue !== "string" || !rawValue.trim()) return [];
+  try {
+    const parsed = JSON.parse(rawValue);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 };
 
@@ -485,6 +508,7 @@ export const createOrderController = async (req, res) => {
       });
 
       client.release();
+      await armOrderExpiry(order.order_id);
       return responseSuccess(
         res,
         paymentJob ? 202 : 201,
@@ -1164,7 +1188,7 @@ export const cancelOrderController = async (req, res) => {
       return responseError(res, 400, "Order is already cancelled");
     }
 
-    if (order.status !== "Waiting") {
+    if (!["Waiting", "Pending"].includes(order.status)) {
       logger.warn(
         `Order ${order_id} cannot be cancelled (Current status: ${order.status})`
       );
@@ -1172,13 +1196,20 @@ export const cancelOrderController = async (req, res) => {
     }
 
     logger.info(`Cancelling order ${order_id}...`);
-    const result = await cancelOrderService(order_id);
+    const result = await cancelOrderService(order.order_id, "user_cancelled");
 
     if (!result) {
-      logger.error(`Failed to cancel order ${order_id}`);
-      return responseError(res, 500, "Failed to cancel order");
+      const latestOrder = await getOrderByIdService(order_id);
+      if (latestOrder?.status === "Cancelled") {
+        return responseError(res, 400, "Order is already cancelled");
+      }
+      logger.warn(
+        `Order ${order_id} could not be cancelled due to concurrent status change (Current status: ${latestOrder?.status})`
+      );
+      return responseError(res, 400, "Order cannot be cancelled");
     }
 
+    await disarmOrderExpiry(result.order_id);
     await publishOrderStatusChanged(result);
 
     logger.info(`Order ${order_id} cancelled successfully`);
@@ -1588,17 +1619,6 @@ export const payOrderController = async (req, res) => {
       custom_field2,
     } = req.body;
 
-    const shippingProvince = JSON.parse(custom_field1)[0];
-    const shippingCity = JSON.parse(custom_field1)[1];
-    const shippingDistrict = JSON.parse(custom_field1)[2];
-    const shippingVillage = JSON.parse(custom_field1)[3];
-    const shippingAddress = JSON.parse(custom_field1)[4];
-    const shippingPhone = JSON.parse(custom_field1)[5];
-    const shippingName = JSON.parse(custom_field1)[6];
-
-    const tax = JSON.parse(custom_field2)[0];
-    const transactionNet = JSON.parse(custom_field2)[1];
-
     if (!order_id || !status_code || !gross_amount || !signature_key) {
       logger.warn("Missing required payment information");
       return responseError(res, 400, "Missing required payment information");
@@ -1621,10 +1641,23 @@ export const payOrderController = async (req, res) => {
       return responseError(res, 403, "Invalid signature key");
     }
 
+    const shippingFields = parseJsonArrayField(custom_field1);
+    const shippingProvince = shippingFields[0] ?? "unknown";
+    const shippingCity = shippingFields[1] ?? "unknown";
+    const shippingDistrict = shippingFields[2] ?? "unknown";
+    const shippingVillage = shippingFields[3] ?? "unknown";
+    const shippingAddress = shippingFields[4] ?? "unknown";
+    const shippingPhone = shippingFields[5] ?? "unknown";
+    const shippingName = shippingFields[6] ?? "unknown";
+
+    const pricingFields = parseJsonArrayField(custom_field2);
+    const tax = pricingFields[0] ?? 0;
+    const transactionNet = pricingFields[1] ?? 0;
+
     if (transaction_status === "pending") {
       let newTransaction;
       if (payment_type === "bank_transfer") {
-        const { va_number, bank } = req.body.va_numbers[0];
+        const { va_number = null, bank = null } = req.body.va_numbers?.[0] || {};
         newTransaction = {
           order_id: order_id,
           currency: currency,
@@ -1678,13 +1711,18 @@ export const payOrderController = async (req, res) => {
         await createTransactionService(newTransaction);
       }
 
-      await pendingOrderService(order_id);
-      await armOrderExpiry(order_id);
-
-      // Order will be automatically cancelled by cron job if not paid within 30 minutes
-      logger.info(
-        `Transaction ${order_id} set to pending - will auto-cancel in 30 minutes if unpaid`
-      );
+      const pendingOrder = await pendingOrderService(order_id);
+      if (pendingOrder) {
+        await armOrderExpiry(order_id);
+        // Order will be automatically cancelled by Redis TTL / cron job if not paid within 30 minutes
+        logger.info(
+          `Transaction ${order_id} set to pending - will auto-cancel in 30 minutes if unpaid`
+        );
+      } else {
+        logger.info(
+          `Skipped setting order ${order_id} to pending (not in Waiting state)`
+        );
+      }
 
       logger.info(`Transaction ${order_id} set to pending`);
       return responseSuccess(
@@ -1768,14 +1806,46 @@ export const payOrderController = async (req, res) => {
       }
     } else if (
       transaction_status === "cancel" ||
-      transaction_status === "deny" ||
       transaction_status === "expire"
     ) {
-      logger.info(`Transaction ${order_id} status: ${transaction_status}`);
+      const resolvedOrderId = Number.parseInt(order_id, 10);
+
+      if (!Number.isInteger(resolvedOrderId)) {
+        logger.error(
+          `Invalid order_id in ${transaction_status} webhook: ${order_id}`
+        );
+        return responseError(res, 400, "Invalid order id");
+      }
+
+      const cancelledOrder = await cancelOrderFromWebhookService(resolvedOrderId);
+      if (cancelledOrder) {
+        await disarmOrderExpiry(resolvedOrderId);
+        await publishOrderStatusChanged(cancelledOrder);
+        logger.info(
+          `Order ${resolvedOrderId} cancelled from Midtrans ${transaction_status} webhook`
+        );
+      } else {
+        logger.info(
+          `Midtrans ${transaction_status} webhook for order ${resolvedOrderId} skipped (not in Waiting/Pending state)`
+        );
+      }
+
       return responseSuccess(
         res,
         200,
         `Transaction ${transaction_status} processed`,
+        "order_id",
+        resolvedOrderId
+      );
+    } else if (transaction_status === "deny") {
+      // Keep order in Waiting/Pending so the customer can retry with another payment method before expiry
+      logger.info(
+        `Transaction ${order_id} status: deny (order kept open for payment retry)`
+      );
+      return responseSuccess(
+        res,
+        200,
+        "Transaction deny processed",
         "order_id",
         order_id
       );

@@ -29,7 +29,7 @@ const setupOrderExpiryCron = () => {
 
       for (const candidate of result.rows) {
         try {
-          const order = await cancelExpiredOrder(candidate.order_id);
+          const order = await cancelExpiredOrder(candidate.order_id, "cron_expired");
           if (!order) continue;
 
           cancelledCount += 1;

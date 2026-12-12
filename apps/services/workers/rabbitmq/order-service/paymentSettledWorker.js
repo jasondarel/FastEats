@@ -289,6 +289,18 @@ export const handlePaymentSettledMessage = async (channel, msg) => {
     await client.query("COMMIT");
 
     if (updatedOrder) {
+      try {
+        const redis = getRedisClient();
+        if (redis) {
+          await redis.del(`order:${resolvedOrderId}`);
+        }
+      } catch (redisError) {
+        logger.warn(
+          `⚠️ Failed to delete Redis expiry key for settled order ${resolvedOrderId}:`,
+          redisError
+        );
+      }
+
       await publishStatusChanged(updatedOrder);
       logger.info(
         `✅ order.payment.settled transitioned order ${resolvedOrderId} to Preparing (job ${job.id}, notification job ${notificationJob?.id ?? "none"}, retransition ${alreadyTransitioned})`
