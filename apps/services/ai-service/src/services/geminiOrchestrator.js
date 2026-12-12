@@ -1,6 +1,11 @@
 import { GoogleGenerativeAI, FunctionCallingMode } from "@google/generative-ai";
 import systemPrompt from "../../ai/systemPrompt.js";
 import { RESTAURANT_TOOLS, executeRestaurantTool } from "../ai/tools.js";
+import {
+  evaluateScopeGuard,
+  OFF_TOPIC_REFUSAL,
+  sanitizeReplyNavigation,
+} from "./scopeGuard.js";
 
 const MAX_MESSAGES = 12;
 const MAX_TOTAL_CHARS = 8000;
@@ -115,6 +120,15 @@ export const generateAssistantReply = async ({
     throw err;
   }
 
+  const guardResult = await evaluateScopeGuard({
+    genAI,
+    contents,
+    callerContext,
+  });
+  if (!guardResult.inScope) {
+    return OFF_TOPIC_REFUSAL;
+  }
+
   const allowRestaurantTools = Boolean(callerContext?.canBrowseRestaurants);
   const modelName = process.env.GEMINI_MODEL || "models/gemini-flash-latest";
 
@@ -131,7 +145,7 @@ export const generateAssistantReply = async ({
 
   if (!allowRestaurantTools) {
     const result = await model.generateContent({ contents, generationConfig });
-    return result.response?.text?.() || "";
+    return sanitizeReplyNavigation(result.response?.text?.() || "", callerContext);
   }
 
   const conversation = [...contents];
@@ -144,7 +158,7 @@ export const generateAssistantReply = async ({
 
     const functionCalls = result.response?.functionCalls?.() || [];
     if (!functionCalls.length) {
-      return result.response?.text?.() || "";
+      return sanitizeReplyNavigation(result.response?.text?.() || "", callerContext);
     }
 
     const modelContent = result.response?.candidates?.[0]?.content || {
@@ -176,5 +190,8 @@ export const generateAssistantReply = async ({
     },
   });
 
-  return finalResult.response?.text?.() || "";
+  return sanitizeReplyNavigation(
+    finalResult.response?.text?.() || "",
+    callerContext
+  );
 };
