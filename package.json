@@ -4,6 +4,9 @@
     "turbo": "^2.5.3"
   },
   "private": true,
+  "scripts": {
+    "test": "npm test --workspaces --if-present"
+  },
   "workspaces": [
     "apps/services/user-service",
     "apps/services/chat-service",

@@ -35,3 +35,12 @@ jobs:
 
       - name: Run restaurant-service unit & REST tests
         run: npm test --workspace=apps/services/restaurant-service
+
+      - name: Run chat-service unit & REST tests
+        run: npm test --workspace=apps/services/chat-service
+
+      - name: Run notification-service consumer tests
+        run: npm test --workspace=apps/services/notification-service
+
+      - name: Run ai-service REST tests
+        run: npm test --workspace=apps/services/ai-service
