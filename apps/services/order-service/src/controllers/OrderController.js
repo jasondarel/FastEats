@@ -46,6 +46,8 @@ import {
   getCartAddsOnItemService,
   getSellerSummaryService,
   getSellerOrderSummaryService,
+  getInternalSellerOrderStatsService,
+  getInternalSellerOrdersService,
 } from "../service/orderService.js";
 import crypto from "crypto";
 import {
@@ -2977,6 +2979,133 @@ export const getSellerSummaryController = async (req, res) => {
     );
   } catch (error) {
     logger.error("Error fetching seller summary:", err);
+    return responseError(res, 500, "Internal server error");
+  }
+};
+
+const ALLOWED_INTERNAL_STATUS_FILTERS = new Set([
+  "Waiting",
+  "Pending",
+  "Preparing",
+  "Delivering",
+  "Completed",
+  "Cancelled",
+  "active",
+  "paid",
+]);
+
+const parseInternalSellerQuery = (req) => {
+  const sellerId = Number.parseInt(req.params.sellerId, 10);
+  if (!Number.isInteger(sellerId) || sellerId <= 0) {
+    return { error: "Invalid sellerId" };
+  }
+
+  const { startDate, endDate, dateField, status, limit } = req.query || {};
+  const resolvedDateField =
+    dateField === "updated_at" ? "updated_at" : "created_at";
+
+  let parsedStart = null;
+  if (typeof startDate === "string" && startDate.trim()) {
+    const d = new Date(startDate);
+    if (Number.isNaN(d.getTime())) {
+      return { error: "Invalid startDate" };
+    }
+    parsedStart = d.toISOString();
+  }
+
+  let parsedEnd = null;
+  if (typeof endDate === "string" && endDate.trim()) {
+    const d = new Date(endDate);
+    if (Number.isNaN(d.getTime())) {
+      return { error: "Invalid endDate" };
+    }
+    parsedEnd = d.toISOString();
+  }
+
+  let resolvedStatus = null;
+  if (typeof status === "string" && status.trim()) {
+    if (!ALLOWED_INTERNAL_STATUS_FILTERS.has(status.trim())) {
+      return { error: "Invalid status filter" };
+    }
+    resolvedStatus = status.trim();
+  }
+
+  const parsedLimit = Number.parseInt(limit, 10);
+  const resolvedLimit =
+    Number.isInteger(parsedLimit) && parsedLimit > 0
+      ? Math.min(parsedLimit, 25)
+      : 10;
+
+  return {
+    sellerId,
+    startDate: parsedStart,
+    endDate: parsedEnd,
+    dateField: resolvedDateField,
+    status: resolvedStatus,
+    limit: resolvedLimit,
+  };
+};
+
+export const getInternalSellerOrderStatsController = async (req, res) => {
+  if (req.user?.role !== "internal_service") {
+    return responseError(res, 403, "Forbidden: internal service access only");
+  }
+
+  const parsed = parseInternalSellerQuery(req);
+  if (parsed.error) {
+    return responseError(res, 400, parsed.error);
+  }
+
+  try {
+    const stats = await getInternalSellerOrderStatsService({
+      sellerId: parsed.sellerId,
+      startDate: parsed.startDate,
+      endDate: parsed.endDate,
+      dateField: parsed.dateField,
+    });
+
+    return responseSuccess(
+      res,
+      200,
+      "Seller order stats fetched successfully",
+      "stats",
+      stats
+    );
+  } catch (error) {
+    logger.error("Error fetching internal seller order stats:", error);
+    return responseError(res, 500, "Internal server error");
+  }
+};
+
+export const getInternalSellerOrdersController = async (req, res) => {
+  if (req.user?.role !== "internal_service") {
+    return responseError(res, 403, "Forbidden: internal service access only");
+  }
+
+  const parsed = parseInternalSellerQuery(req);
+  if (parsed.error) {
+    return responseError(res, 400, parsed.error);
+  }
+
+  try {
+    const orders = await getInternalSellerOrdersService({
+      sellerId: parsed.sellerId,
+      status: parsed.status,
+      startDate: parsed.startDate,
+      endDate: parsed.endDate,
+      dateField: parsed.dateField,
+      limit: parsed.limit,
+    });
+
+    return responseSuccess(
+      res,
+      200,
+      "Seller orders fetched successfully",
+      "orders",
+      orders
+    );
+  } catch (error) {
+    logger.error("Error fetching internal seller orders:", error);
     return responseError(res, 500, "Internal server error");
   }
 };

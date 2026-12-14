@@ -103,7 +103,7 @@ const ChatAssistant = ({ onClose }) => {
           <div>
             <p className="text-lg font-semibold">Fae - FastEats AI</p>
             <p className="text-xs text-white/90">
-              Smart pointers and speedy navigation
+              AI Assistant
             </p>
           </div>
           <button
@@ -183,7 +183,7 @@ const ChatAssistant = ({ onClose }) => {
                 setError("");
               }
             }}
-            placeholder="Ask Fae to guide you..."
+            placeholder="Ask Fae..."
             className="flex-1 rounded-full border border-yellow-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-yellow-400"
             disabled={isLoading}
           />
