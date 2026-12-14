@@ -340,7 +340,12 @@ test("POST /api/ai/chat disables restaurant tools and enables seller order tools
   const declaredNames = state.lastModelConfig.tools?.[0]?.functionDeclarations?.map(
     (d) => d.name
   );
-  assert.deepEqual(declaredNames, ["get_seller_order_stats", "list_seller_orders"]);
+  assert.deepEqual(declaredNames, [
+    "get_seller_order_stats",
+    "list_seller_orders",
+    "get_seller_menu_stats",
+    "search_seller_menus",
+  ]);
   assert.match(state.lastModelConfig.systemInstruction, /restaurant and menu discovery tools.*remain disabled/i);
   assert.equal(state.fetchCalls.length, 0);
 });
@@ -729,6 +734,121 @@ test("POST /api/ai/chat strips markdown stars and bullets from replies", async (
   assert.equal(res.status, 200);
   assert.doesNotMatch(res.json.reply, /\*/);
   assert.match(res.json.reply, /11 active orders/);
+});
+
+test("POST /api/ai/chat runs get_seller_menu_stats with JWT-injected ownerId", async () => {
+  const sellerToken = signTestJwt(
+    { userId: 42, role: "seller", exp: Math.floor(Date.now() / 1000) + 3600 },
+    process.env.JWT_SECRET
+  );
+
+  state.fetchHandler = async (url) => {
+    if (url.endsWith("/restaurant-owner/42")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          restaurant: { restaurant_id: 8, restaurant_name: "Warung Fae", is_open: true },
+        }),
+      };
+    }
+    if (url.endsWith("/menu/8")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          menus: [
+            { menu_id: 1, menu_name: "Ayam Bakar", menu_category: "Foods", menu_price: "35000", is_available: true },
+            { menu_id: 2, menu_name: "Iced Tea", menu_category: "Drinks", menu_price: "10000", is_available: true },
+            { menu_id: 3, menu_name: "Mango Juice", menu_category: "Drinks", menu_price: "18000", is_available: false },
+          ],
+        }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  state.generateQueue.push(
+    {
+      functionCalls: [{ name: "get_seller_menu_stats", args: { ownerId: 999 } }],
+    },
+    {
+      text: "You have 3 menus total: 1 Foods and 2 Drinks (1 Drinks item is unavailable). GOTO:/my-menu",
+    }
+  );
+
+  const res = await injectRequest(app, {
+    method: "POST",
+    url: "/api/ai/chat",
+    headers: { Authorization: `Bearer ${sellerToken}` },
+    body: { messages: [{ role: "user", content: "How many drinks do I have compared to food?" }] },
+  });
+
+  assert.equal(res.status, 200);
+  assert.match(res.json.reply, /GOTO:\/my-menu/);
+  assert.equal(state.fetchCalls.length, 2);
+  assert.equal(state.fetchCalls[0].url, "http://restaurant-service.local/restaurant-owner/42");
+  assert.equal(state.fetchCalls[1].url, "http://restaurant-service.local/menu/8");
+
+  const fnTurn = state.generateInputs[1].contents.at(-1);
+  assert.equal(fnTurn.parts[0].functionResponse.name, "get_seller_menu_stats");
+  assert.equal(fnTurn.parts[0].functionResponse.response.totalMenus, 3);
+  assert.equal(fnTurn.parts[0].functionResponse.response.unavailableCount, 1);
+  assert.deepEqual(fnTurn.parts[0].functionResponse.response.categoryBreakdown, [
+    { category: "Foods", total: 1, available: 1, unavailable: 0 },
+    { category: "Drinks", total: 2, available: 1, unavailable: 1 },
+  ]);
+});
+
+test("POST /api/ai/chat runs search_seller_menus for verified sellers", async () => {
+  const sellerToken = signTestJwt(
+    { userId: 42, role: "seller", exp: Math.floor(Date.now() / 1000) + 3600 },
+    process.env.JWT_SECRET
+  );
+
+  state.fetchHandler = async (url) => {
+    if (url.endsWith("/restaurant-owner/42")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          restaurant: { restaurant_id: 8, restaurant_name: "Warung Fae", is_open: true },
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        menus: [
+          { menu_id: 1, menu_name: "Grilled Chicken", menu_description: "Spicy", menu_category: "Foods", menu_price: "35000", is_available: true },
+          { menu_id: 2, menu_name: "Iced Tea", menu_description: "Sweet", menu_category: "Drinks", menu_price: "10000", is_available: true },
+        ],
+      }),
+    };
+  };
+
+  state.generateQueue.push(
+    {
+      functionCalls: [{ name: "search_seller_menus", args: { query: "chicken" } }],
+    },
+    {
+      text: "Yes, you have Grilled Chicken (Rp 35,000, available).",
+    }
+  );
+
+  const res = await injectRequest(app, {
+    method: "POST",
+    url: "/api/ai/chat",
+    headers: { Authorization: `Bearer ${sellerToken}` },
+    body: { messages: [{ role: "user", content: "Do I have any chicken menus?" }] },
+  });
+
+  assert.equal(res.status, 200);
+  const fnTurn = state.generateInputs[1].contents.at(-1);
+  assert.equal(fnTurn.parts[0].functionResponse.name, "search_seller_menus");
+  assert.equal(fnTurn.parts[0].functionResponse.response.count, 1);
+  assert.equal(fnTurn.parts[0].functionResponse.response.items[0].name, "Grilled Chicken");
 });
 
 test("scopeGuard blocks prompt-injection attempts without calling Gemini", async () => {
