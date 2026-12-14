@@ -40,8 +40,8 @@ router.get(
   getOrdersByRestaurantIdController
 );
 router.post("/order", authMiddleware, createOrderController);
-router.put("/orders/:order_id", updateOrder);
-router.delete("/orders/:order_id", deleteOrder);
+router.put("/orders/:order_id", authMiddleware, updateOrder);
+router.delete("/orders/:order_id", authMiddleware, deleteOrder);
 router.patch("/cancel-order/:order_id", authMiddleware, cancelOrderController);
 router.patch(
   "/complete-order/:order_id",
@@ -55,9 +55,9 @@ router.patch(
 );
 router.post("/pay-order", payOrderController);
 router.get("/thanks", thanksController);
-router.get("/check-midtrans-status", checkMidtransStatusController);
-router.post("/save-snap-token", saveSnapTokenController);
-router.get("/snap/:order_id", getSnapTokenController);
+router.get("/check-midtrans-status", authMiddleware, checkMidtransStatusController);
+router.post("/save-snap-token", authMiddleware, saveSnapTokenController);
+router.get("/snap/:order_id", authMiddleware, getSnapTokenController);
 router.get(
   "/restaurant-dashboard",
   authMiddleware,

@@ -70,12 +70,12 @@ export const getChatByIdController = async (req, res) => {
     const chatData = chat.chat;
 
     if (role === "user") {
-      credentialId = userId;
-      if (credentialId !== userId) {
+      if (chatData.userId !== userId) {
         logger.warn("Unauthorized access to chat");
         return responseError(res, 403, "Unauthorized access to chat");
       }
-    } else {
+      credentialId = userId;
+    } else if (role === "seller") {
       const restaurant = await axios.get(
         `${GLOBAL_SERVICE_URL}/restaurant/restaurant/`,
         {
@@ -84,12 +84,11 @@ export const getChatByIdController = async (req, res) => {
           },
         }
       );
-      if (!restaurant.data.success) {
+      if (!restaurant.data.success || !restaurant.data.restaurant) {
         logger.warn("Restaurant not found");
         return responseError(res, 404, "Restaurant not found");
       }
-      credentialId =
-        chatData.restaurantId || restaurant.data.restaurant.restaurant_id;
+      credentialId = restaurant.data.restaurant.restaurant_id;
 
       if (credentialId !== chatData.restaurantId) {
         logger.warn("Unauthorized access to chat");
@@ -97,6 +96,10 @@ export const getChatByIdController = async (req, res) => {
       }
 
       await backfillChatSellerIdService(chatData.restaurantId, userId);
+    } else if (role !== "internal_service") {
+      return responseError(res, 403, "Unauthorized access to chat");
+    } else {
+      credentialId = chatData.restaurantId;
     }
 
     if (!credentialId) {

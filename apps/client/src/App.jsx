@@ -48,7 +48,14 @@ function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
           <Route path="/register-google" element={<RegisterGoogle />} />
-          <Route path="/chats" element={<ChatsList />} />
+          <Route
+            path="/chats"
+            element={
+              <ProtectedRoute requiredRoles={["user", "seller"]}>
+                <ChatsList />
+              </ProtectedRoute>
+            }
+          />
           <Route path="/otp-verification" element={<OtpVerifPage />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password" element={<ResetPassword />} />
@@ -226,7 +233,14 @@ function App() {
           />
 
           <Route path="/thanks" element={<Thanks />} />
-          <Route path="/pay-now/:orderId" element={<PayNow />} />
+          <Route
+            path="/pay-now/:orderId"
+            element={
+              <ProtectedRoute requiredRoles={["user"]}>
+                <PayNow />
+              </ProtectedRoute>
+            }
+          />
         </Routes>
       </div>
 
