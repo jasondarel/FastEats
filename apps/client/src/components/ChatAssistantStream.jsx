@@ -209,7 +209,7 @@ const ChatAssistantStream = ({ onClose }) => {
                 setError("");
               }
             }}
-            placeholder="Ask Fae to guide you..."
+            placeholder="Ask Fae..."
             className="flex-1 rounded-full border border-yellow-200 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-yellow-400"
             disabled={isLoading}
           />

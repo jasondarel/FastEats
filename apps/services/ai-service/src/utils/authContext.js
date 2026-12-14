@@ -58,19 +58,25 @@ export const resolveCallerContext = ({ authHeader = "", systemOverlays = "" } = 
 
   const decoded = verifyHs256Jwt(token, process.env.JWT_SECRET);
   const verifiedRole = typeof decoded?.role === "string" ? decoded.role.toLowerCase() : null;
+  const parsedUserId = Number.parseInt(decoded?.userId, 10);
+  const verifiedUserId =
+    Number.isInteger(parsedUserId) && parsedUserId > 0 ? parsedUserId : null;
 
-  // Allow client role hint only to restrict (seller), never to override a verified JWT.
+  // Allow client role hint only to restrict (seller), never to grant seller data access.
   const overlayIndicatesSeller =
     !verifiedRole && /\bUser role:\s*seller\b/i.test(systemOverlays || "");
 
   const isSeller = verifiedRole === "seller" || overlayIndicatesSeller;
   const isGuest = !verifiedRole && !isSeller;
+  const canAccessSellerOrders =
+    verifiedRole === "seller" && verifiedUserId !== null;
 
   return {
     role: verifiedRole || (isSeller ? "seller" : "guest"),
-    userId: decoded?.userId ?? null,
+    userId: verifiedUserId,
     isSeller,
     isGuest,
     canBrowseRestaurants: !isSeller,
+    canAccessSellerOrders,
   };
 };

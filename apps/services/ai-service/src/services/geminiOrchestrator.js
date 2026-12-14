@@ -1,6 +1,12 @@
 import { GoogleGenerativeAI, FunctionCallingMode } from "@google/generative-ai";
 import systemPrompt from "../../ai/systemPrompt.js";
-import { RESTAURANT_TOOLS, executeRestaurantTool } from "../ai/tools.js";
+import {
+  RESTAURANT_TOOLS,
+  SELLER_ORDER_TOOLS,
+  executeRestaurantTool,
+  executeSellerOrderTool,
+} from "../ai/tools.js";
+import { getCurrentLocalDateContext } from "./orderClient.js";
 import {
   evaluateScopeGuard,
   OFF_TOPIC_REFUSAL,
@@ -82,12 +88,27 @@ export const trimMessages = (messages) => {
   return trimmed;
 };
 
+const formatPlainReply = (reply, callerContext) => {
+  const sanitized = sanitizeReplyNavigation(reply, callerContext);
+  if (!sanitized) return "";
+  return sanitized
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/(^|\n)\s*\*\s+/g, "$1- ")
+    .replace(/\s+\*\s+/g, "\n- ")
+    .trim();
+};
+
 const buildSystemInstruction = (callerContext) => {
   const parts = [systemPrompt];
 
-  if (callerContext?.isSeller) {
+  if (callerContext?.canAccessSellerOrders) {
+    const { dateStr, timeStr, timeZone } = getCurrentLocalDateContext();
     parts.push(
-      "Access rule: This user is logged in as a restaurant owner (seller). Restaurant and menu discovery tools for browsing other restaurants are disabled for seller accounts. Focus strictly on seller management routes and site help."
+      `Access rule: This user is an authenticated restaurant owner (seller). Current local date/time: ${dateStr} ${timeStr} (${timeZone}). Seller tools are enabled for this seller's own restaurant only: order tools (get_seller_order_stats, list_seller_orders) and menu tools (get_seller_menu_stats, search_seller_menus). Restaurant and menu discovery tools for browsing other restaurants remain disabled. Always call the seller tools for order counts, order lists, menu counts, category breakdowns, availability, or prices—never invent numbers. For order count/status summary questions, call only get_seller_order_stats; only call list_seller_orders when specific order IDs or items are requested. For menu count, category comparison (e.g. drinks vs food), or price summary questions, call only get_seller_menu_stats; use search_seller_menus when searching for specific dishes (e.g. chicken), categories, or out-of-stock items. For "done" or "completed" orders in a period, use dateField: "updated_at". When appropriate, guide the seller to /order-list, /restaurant-dashboard, /order-summary/<orderId>, /my-menu, or /my-menu/<menuId>/details.`
+    );
+  } else if (callerContext?.isSeller) {
+    parts.push(
+      "Access rule: This user is marked as a seller without verified seller credentials. Restaurant and menu discovery tools for browsing other restaurants are disabled, and live seller order tools require signing in as a seller at /login. Focus on seller navigation help or advise signing in."
     );
   } else if (callerContext?.isGuest) {
     parts.push(
@@ -129,24 +150,32 @@ export const generateAssistantReply = async ({
     return OFF_TOPIC_REFUSAL;
   }
 
-  const allowRestaurantTools = Boolean(callerContext?.canBrowseRestaurants);
-  const modelName = process.env.GEMINI_MODEL || "models/gemini-flash-latest";
+  const allowSellerOrderTools = Boolean(callerContext?.canAccessSellerOrders);
+  const allowRestaurantTools =
+    !allowSellerOrderTools && Boolean(callerContext?.canBrowseRestaurants);
+  const modelName = process.env.GEMINI_MODEL || "models/gemini-3.5-flash-lite";
 
   const modelConfig = {
     model: modelName,
     systemInstruction: buildSystemInstruction(callerContext),
   };
 
-  if (allowRestaurantTools) {
+  if (allowSellerOrderTools) {
+    modelConfig.tools = SELLER_ORDER_TOOLS;
+  } else if (allowRestaurantTools) {
     modelConfig.tools = RESTAURANT_TOOLS;
   }
 
   const model = genAI.getGenerativeModel(modelConfig);
 
-  if (!allowRestaurantTools) {
+  if (!allowSellerOrderTools && !allowRestaurantTools) {
     const result = await model.generateContent({ contents, generationConfig });
-    return sanitizeReplyNavigation(result.response?.text?.() || "", callerContext);
+    return formatPlainReply(result.response?.text?.() || "", callerContext);
   }
+
+  const executeTool = allowSellerOrderTools
+    ? (name, args) => executeSellerOrderTool(name, args, callerContext)
+    : (name, args) => executeRestaurantTool(name, args);
 
   const conversation = [...contents];
 
@@ -158,7 +187,7 @@ export const generateAssistantReply = async ({
 
     const functionCalls = result.response?.functionCalls?.() || [];
     if (!functionCalls.length) {
-      return sanitizeReplyNavigation(result.response?.text?.() || "", callerContext);
+      return formatPlainReply(result.response?.text?.() || "", callerContext);
     }
 
     const modelContent = result.response?.candidates?.[0]?.content || {
@@ -171,7 +200,7 @@ export const generateAssistantReply = async ({
       functionCalls.map(async (fc) => ({
         functionResponse: {
           name: fc.name,
-          response: await executeRestaurantTool(fc.name, fc.args),
+          response: await executeTool(fc.name, fc.args),
         },
       }))
     );
@@ -190,7 +219,7 @@ export const generateAssistantReply = async ({
     },
   });
 
-  return sanitizeReplyNavigation(
+  return formatPlainReply(
     finalResult.response?.text?.() || "",
     callerContext
   );

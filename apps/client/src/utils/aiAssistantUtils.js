@@ -61,7 +61,7 @@ export const resolveClientAuth = (authState = {}) => {
 
 export const buildRoleContext = (role) => {
   if (role === "seller") {
-    return "User role: seller. Restaurant and menu browsing is disabled for sellers; prefer seller-facing routes such as /order-list, /my-menu, /my-menu/:id/details, /manage-restaurant, /restaurant-dashboard, /chat.";
+    return "User role: seller. Can ask about their own order counts, active/completed orders, and their own menu items/categories/availability, and use seller-facing routes such as /order-list, /my-menu, /my-menu/:id/details, /manage-restaurant, /restaurant-dashboard, /chat.";
   }
   if (role === "user" || role === "customer") {
     return "User role: buyer. Can browse restaurants and menus and use buyer routes such as /home, /restaurant/:id/menu, /orders, /order-summary/:id, /cart, /menu-details/:id, /chat.";

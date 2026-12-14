@@ -12,7 +12,9 @@ const clientUrl = pathToFileURL(
 const {
   clearRestaurantCache,
   getRestaurantById,
+  getSellerMenuStats,
   searchMenuItems,
+  searchSellerMenus,
 } = await import(clientUrl);
 
 const state = {
@@ -139,4 +141,78 @@ test("restaurantClient evicts oldest entries when AI_CACHE_MAX_ENTRIES is exceed
 
   await getRestaurantById({ restaurantId: 1 }); // evicted -> re-fetches
   assert.equal(state.calls, 4);
+});
+
+test("getSellerMenuStats returns category breakdown, price summary, and handles missing restaurant", async () => {
+  state.handler = async (url) => {
+    if (url.endsWith("/restaurant-owner/77")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          restaurant: { restaurant_id: 5, restaurant_name: "Bistro", is_open: true },
+        }),
+      };
+    }
+    if (url.endsWith("/menu/5")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          menus: [
+            { menu_id: 1, menu_name: "Chicken Rice", menu_category: "Foods", menu_price: "30000", is_available: true },
+            { menu_id: 2, menu_name: "Lemon Tea", menu_category: "Drinks", menu_price: "12000", is_available: false },
+          ],
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({ message: "Restaurant not found" }) };
+  };
+
+  const stats = await getSellerMenuStats({ ownerId: 77 });
+  assert.equal(stats.totalMenus, 2);
+  assert.equal(stats.availableCount, 1);
+  assert.equal(stats.unavailableCount, 1);
+  assert.deepEqual(stats.priceSummary, { minPrice: 12000, maxPrice: 30000, averagePrice: 21000 });
+  assert.equal(stats.unavailableItems[0].name, "Lemon Tea");
+
+  // Consecutive call bypasses cache so seller edits are always live
+  await getSellerMenuStats({ ownerId: 77 });
+  assert.equal(state.calls, 4);
+
+  const missing = await getSellerMenuStats({ ownerId: 999 });
+  assert.match(missing.error, /No restaurant found/);
+});
+
+test("searchSellerMenus filters by query, category, availability, and price", async () => {
+  state.handler = async (url) => {
+    if (url.endsWith("/restaurant-owner/77")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          restaurant: { restaurant_id: 5, restaurant_name: "Bistro", is_open: true },
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        menus: [
+          { menu_id: 1, menu_name: "Chicken Katsu", menu_description: "Crispy chicken", menu_category: "Foods", menu_price: "35000", is_available: true },
+          { menu_id: 2, menu_name: "Chicken Soup", menu_description: "Warm broth", menu_category: "Foods", menu_price: "25000", is_available: false },
+          { menu_id: 3, menu_name: "Matcha Latte", menu_description: "Cold drink", menu_category: "Drinks", menu_price: "22000", is_available: true },
+        ],
+      }),
+    };
+  };
+
+  const chickenAvail = await searchSellerMenus({ ownerId: 77, query: "chicken", available: true });
+  assert.equal(chickenAvail.count, 1);
+  assert.equal(chickenAvail.items[0].name, "Chicken Katsu");
+
+  const drinks = await searchSellerMenus({ ownerId: 77, category: "drinks", maxPrice: 25000 });
+  assert.equal(drinks.count, 1);
+  assert.equal(drinks.items[0].name, "Matcha Latte");
 });

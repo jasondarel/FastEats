@@ -26,7 +26,9 @@ import {
   deliverOrderController,
   updateCartItemQuantityController,
   getTTLOrderController,
-  getSellerSummaryController
+  getSellerSummaryController,
+  getInternalSellerOrderStatsController,
+  getInternalSellerOrdersController,
 } from "../controllers/OrderController.js";
 import authMiddleware from "../middleware/authMiddleware.js";
 
@@ -83,5 +85,15 @@ router.get(
 );
 router.get("/ttl-order/:order_id", authMiddleware, getTTLOrderController);
 router.get("/seller/summary", authMiddleware, getSellerSummaryController);
+router.get(
+  "/internal/seller/:sellerId/order-stats",
+  authMiddleware,
+  getInternalSellerOrderStatsController
+);
+router.get(
+  "/internal/seller/:sellerId/orders",
+  authMiddleware,
+  getInternalSellerOrdersController
+);
 
 export default router;
