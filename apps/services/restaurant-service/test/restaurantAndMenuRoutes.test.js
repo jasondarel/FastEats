@@ -215,10 +215,19 @@ beforeEach(() => {
   resetState();
 });
 
-test("POST /restaurant validates input and creates restaurant (201)", async () => {
+test("POST /restaurant enforces auth, validates input, and creates restaurant (201)", async () => {
+  const noAuth = await injectRequest(app, {
+    method: "POST",
+    url: "/restaurant",
+    body: { ownerId: 10, restaurantName: "Sate Khas", restaurantAddress: "Jl. Merdeka No. 99, Jakarta" },
+  });
+  assert.equal(noAuth.status, 401);
+
+  const authHeader = { Authorization: `Bearer ${makeToken(10)}` };
   const badRes = await injectRequest(app, {
     method: "POST",
     url: "/restaurant",
+    headers: authHeader,
     body: { ownerId: 10, restaurantName: "", restaurantAddress: "short" },
   });
   assert.equal(badRes.status, 400);
@@ -226,6 +235,7 @@ test("POST /restaurant validates input and creates restaurant (201)", async () =
   const okRes = await injectRequest(app, {
     method: "POST",
     url: "/restaurant",
+    headers: authHeader,
     body: {
       ownerId: 10,
       restaurantName: "Sate Khas",

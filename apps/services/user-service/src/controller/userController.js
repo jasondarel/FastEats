@@ -157,6 +157,12 @@ export const registerSellerController = async (req, res) => {
         await axios.post(
           `${GLOBAL_SERVICE_URL}/restaurant/restaurant`,
           restaurantData,
+          {
+            headers: {
+              Authorization: `Bearer ${process.env.INTERNAL_API_KEY}`,
+              "Content-Type": "application/json",
+            },
+          }
         );
       } catch (err) {
         logger.error("Failed to create restaurant", err);
@@ -303,6 +309,9 @@ export const getTokenExpirationController = async (req, res) => {
 
 export const getUsersController = async (req, res) => {
   logger.info("GET USERS CONTROLLER");
+  if (req.user?.role !== "internal_service") {
+    return responseError(res, 403, "Forbidden: internal service access only");
+  }
   try {
     const result = await getUsersService();
     logger.info("Users found");
@@ -843,7 +852,16 @@ export const completeGoogleRegistrationController = async (req, res) => {
       console.log("Sending restaurant data:", restaurantData);
 
       try {
-        await axios.post(`${GLOBAL_SERVICE_URL}/restaurant/restaurant`, restaurantData);
+        await axios.post(
+          `${GLOBAL_SERVICE_URL}/restaurant/restaurant`,
+          restaurantData,
+          {
+            headers: {
+              Authorization: `Bearer ${process.env.INTERNAL_API_KEY}`,
+              "Content-Type": "application/json",
+            },
+          }
+        );
         
         await createUserPaymentService(newUser.id);
         await pool.query("COMMIT");

@@ -647,6 +647,15 @@ export const getOrderWithItemsByOrderIdController = async (req, res) => {
       return responseError(res, 404, "Order not found");
     }
 
+    if (role !== "internal_service") {
+      const isBuyerOwner = role === "user" && order.user_id === userId;
+      const isSellerOwner = role === "seller" && order.seller_id === userId;
+      if (!isBuyerOwner && !isSellerOwner) {
+        logger.warn(`Unauthorized access attempt by ${role} ${userId} on order ${order_id}`);
+        return responseError(res, 403, "You are not authorized to view this order");
+      }
+    }
+
     let totalAddonPrice = 0;
     let allAddons = [];
 
@@ -1481,17 +1490,14 @@ export const getOrderByIdController = async (req, res) => {
       return responseError(res, 404, "Order Not Found");
     }
 
-    if (role === "user") {
-      if (result.user_id !== userId) {
+    if (role !== "internal_service") {
+      const isBuyerOwner = role === "user" && result.user_id === userId;
+      const isSellerOwner = role === "seller" && result.seller_id === userId;
+      if (!isBuyerOwner && !isSellerOwner) {
         logger.warn(
-          `Unauthorized access attempt by user ${userId} on order ${order_id}`
+          `Unauthorized access attempt by ${role} ${userId} on order ${order_id}`
         );
-      }
-    } else if (role === "seller") {
-      if (result.seller_id !== userId) {
-        logger.warn(
-          `Unauthorized access attempt by seller ${userId} on order ${order_id}`
-        );
+        return responseError(res, 403, "You are not authorized to view this order");
       }
     }
 
@@ -1869,6 +1875,9 @@ export const payOrderController = async (req, res) => {
 
 export const updateOrder = async (req, res) => {
   logger.info("UPDATE ORDER CONTROLLER");
+  if (req.user?.role !== "internal_service") {
+    return responseError(res, 403, "You are not authorized to update this order");
+  }
   try {
     const { order_id } = req.params;
     const { status } = req.body;
@@ -1910,6 +1919,9 @@ export const updateOrder = async (req, res) => {
 
 export const deleteOrder = async (req, res) => {
   logger.info("DELETE ORDER CONTROLLER");
+  if (req.user?.role !== "internal_service") {
+    return responseError(res, 403, "You are not authorized to delete this order");
+  }
   try {
     const { order_id } = req.params;
     const result = await deleteOrderService(order_id);
@@ -1972,6 +1984,14 @@ export const checkMidtransStatusController = async (req, res) => {
 export const saveSnapTokenController = async (req, res) => {
   logger.info("SAVE SNAP TOKEN CONTROLLER");
   const { order_id, snap_token } = req.body;
+  const { userId, role } = req.user;
+  const order = await getOrderByIdService(order_id);
+  if (!order) {
+    return responseError(res, 404, "Order not found");
+  }
+  if (role !== "internal_service" && order.user_id !== userId) {
+    return responseError(res, 403, "You are not authorized to update this order");
+  }
   const response = await saveSnapTokenService(order_id, snap_token);
   if (!response) {
     logger.error("Failed to save snap token");
@@ -1990,7 +2010,15 @@ export const saveSnapTokenController = async (req, res) => {
 export const getSnapTokenController = async (req, res) => {
   logger.info("GET SNAP TOKEN CONTROLLER");
   const { order_id } = req.params;
+  const { userId, role } = req.user;
   try {
+    const order = await getOrderByIdService(order_id);
+    if (!order) {
+      return responseError(res, 404, "Order not found");
+    }
+    if (role !== "internal_service" && order.user_id !== userId) {
+      return responseError(res, 403, "You are not authorized to view this snap token");
+    }
     const response = await getSnapTokenService(order_id);
     if (!response) {
       logger.warn(`Snap token not found for order ${order_id}`);

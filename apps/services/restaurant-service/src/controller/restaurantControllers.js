@@ -29,8 +29,14 @@ const GLOBAL_SERVICE_URL =
 
 export const createRestaurantController = async (req, res) => {
   logger.info("CREATE RESTAURANT CONTROLLER");
-  const restaurantReq = req.body;
-  restaurantReq.ownerId = restaurantReq.ownerId;
+  const { role, userId } = req.user || {};
+  const restaurantReq = { ...req.body };
+  if (role !== "internal_service") {
+    if (!userId) {
+      return responseError(res, 403, "Only authorized users or internal services can create a restaurant");
+    }
+    restaurantReq.ownerId = userId;
+  }
   try {
     const errors = await validateCreateRestaurantRequest(restaurantReq);
     const errorLen = Object.keys(errors).length;
@@ -121,7 +127,22 @@ export const updateRestaurantController = async (req, res) => {
 export const deleteRestaurantController = async (req, res) => {
   logger.info("DELETE RESTAURANT CONTROLLER");
   const { restaurantId } = req.params;
+  const { role, userId } = req.user || {};
   try {
+    const existingRestaurant = await getRestaurantByRestaurantIdService(restaurantId);
+    if (!existingRestaurant) {
+      logger.warn("Restaurant not found");
+      return responseError(res, 404, "Restaurant not found");
+    }
+
+    if (
+      role !== "internal_service" &&
+      (role !== "seller" || existingRestaurant.owner_id !== userId)
+    ) {
+      logger.warn(`Unauthorized delete attempt by ${role} ${userId} on restaurant ${restaurantId}`);
+      return responseError(res, 403, "You are not authorized to delete this restaurant");
+    }
+
     const deletedRestaurant = await deleteRestaurantService(restaurantId);
 
     if (!deletedRestaurant) {

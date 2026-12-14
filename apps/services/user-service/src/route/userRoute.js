@@ -42,7 +42,7 @@ userRoutes.get("/profile", authMiddleware, getProfileController);
 userRoutes.put("/profile", authMiddleware, updateProfileController);
 userRoutes.get("/user", authMiddleware, getCurrentUserController);
 userRoutes.get("/users", authMiddleware, getUsersController);
-userRoutes.get("/user/:id", getUserController);
+userRoutes.get("/user/:id", authMiddleware, getUserController);
 userRoutes.put("/change-password", authMiddleware, changePasswordController);
 userRoutes.post("/become-seller", authMiddleware, becomeSellerController)
 userRoutes.get("/verify-token", verifyTokenController);
