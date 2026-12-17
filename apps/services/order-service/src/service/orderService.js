@@ -189,7 +189,7 @@ export const updateOrderStatusService = async (orderId, status) => {
 
 export const payOrderService = async (orderId) => {
   const result = await pool.query(
-    "update orders set status = 'Preparing' where order_id = $1 RETURNING *",
+    "UPDATE orders SET status = 'Preparing', updated_at = NOW() WHERE order_id = $1 RETURNING *",
     [orderId]
   );
   return result.rows[0];
@@ -746,4 +746,183 @@ export const getSellerOrderSummaryService = async (sellerId) => {
     [sellerId]
   );
   return result.rows;
-}
+};
+
+const ALLOWED_ORDER_STATUSES = [
+  "Waiting",
+  "Pending",
+  "Preparing",
+  "Delivering",
+  "Completed",
+  "Cancelled",
+];
+
+const buildSellerDateFilters = ({
+  sellerId,
+  startDate = null,
+  endDate = null,
+  dateField = "created_at",
+  tableAlias = "o",
+}) => {
+  const dateColumn =
+    dateField === "updated_at"
+      ? `${tableAlias}.updated_at`
+      : `${tableAlias}.created_at`;
+  const conditions = [`${tableAlias}.seller_id = $1`];
+  const params = [sellerId];
+
+  if (startDate) {
+    params.push(startDate);
+    conditions.push(`${dateColumn} >= $${params.length}`);
+  }
+  if (endDate) {
+    params.push(endDate);
+    conditions.push(`${dateColumn} < $${params.length}`);
+  }
+
+  return { conditions, params };
+};
+
+export const getInternalSellerOrderStatsService = async ({
+  sellerId,
+  startDate = null,
+  endDate = null,
+  dateField = "created_at",
+}) => {
+  const { conditions, params } = buildSellerDateFilters({
+    sellerId,
+    startDate,
+    endDate,
+    dateField,
+  });
+
+  const windowedSql = `
+    SELECT
+      COUNT(*)::int AS total_orders,
+      COUNT(*) FILTER (WHERE o.status = 'Waiting')::int AS waiting,
+      COUNT(*) FILTER (WHERE o.status = 'Pending')::int AS pending,
+      COUNT(*) FILTER (WHERE o.status = 'Preparing')::int AS preparing,
+      COUNT(*) FILTER (WHERE o.status = 'Delivering')::int AS delivering,
+      COUNT(*) FILTER (WHERE o.status = 'Completed')::int AS completed,
+      COUNT(*) FILTER (WHERE o.status = 'Cancelled')::int AS cancelled,
+      COUNT(*) FILTER (WHERE o.status IN ('Preparing', 'Delivering'))::int AS active_orders,
+      COUNT(*) FILTER (WHERE o.status NOT IN ('Waiting', 'Pending', 'Cancelled'))::int AS paid_orders,
+      COALESCE(SUM(o.item_quantity) FILTER (WHERE o.status NOT IN ('Waiting', 'Pending', 'Cancelled')), 0)::int AS total_items_sold,
+      COALESCE(SUM(t.transaction_net) FILTER (WHERE o.status NOT IN ('Waiting', 'Pending', 'Cancelled')), 0)::numeric AS net_revenue
+    FROM orders o
+    LEFT JOIN transactions t ON t.order_id = o.order_id
+    WHERE ${conditions.join(" AND ")}
+  `;
+
+  const liveQueueSql = `
+    SELECT
+      COUNT(*) FILTER (WHERE status = 'Waiting')::int AS waiting,
+      COUNT(*) FILTER (WHERE status = 'Pending')::int AS pending,
+      COUNT(*) FILTER (WHERE status = 'Preparing')::int AS preparing,
+      COUNT(*) FILTER (WHERE status = 'Delivering')::int AS delivering,
+      COUNT(*) FILTER (WHERE status IN ('Preparing', 'Delivering'))::int AS active_total
+    FROM orders
+    WHERE seller_id = $1
+  `;
+
+  const [windowedResult, liveResult] = await Promise.all([
+    pool.query(windowedSql, params),
+    pool.query(liveQueueSql, [sellerId]),
+  ]);
+
+  const statsRow = windowedResult.rows[0] || {};
+  const liveRow = liveResult.rows[0] || {};
+
+  return {
+    totalOrders: Number(statsRow.total_orders || 0),
+    activeOrders: Number(statsRow.active_orders || 0),
+    paidOrders: Number(statsRow.paid_orders || 0),
+    totalItemsSold: Number(statsRow.total_items_sold || 0),
+    netRevenue: Number(statsRow.net_revenue || 0),
+    statusBreakdown: {
+      waiting: Number(statsRow.waiting || 0),
+      pending: Number(statsRow.pending || 0),
+      preparing: Number(statsRow.preparing || 0),
+      delivering: Number(statsRow.delivering || 0),
+      completed: Number(statsRow.completed || 0),
+      cancelled: Number(statsRow.cancelled || 0),
+    },
+    liveQueue: {
+      waiting: Number(liveRow.waiting || 0),
+      pending: Number(liveRow.pending || 0),
+      preparing: Number(liveRow.preparing || 0),
+      delivering: Number(liveRow.delivering || 0),
+      activeTotal: Number(liveRow.active_total || 0),
+    },
+  };
+};
+
+export const getInternalSellerOrdersService = async ({
+  sellerId,
+  status = null,
+  startDate = null,
+  endDate = null,
+  dateField = "created_at",
+  limit = 10,
+}) => {
+  const { conditions, params } = buildSellerDateFilters({
+    sellerId,
+    startDate,
+    endDate,
+    dateField,
+  });
+
+  if (status === "active") {
+    conditions.push("o.status IN ('Preparing', 'Delivering')");
+  } else if (status === "paid") {
+    conditions.push("o.status NOT IN ('Waiting', 'Pending', 'Cancelled')");
+  } else if (status && ALLOWED_ORDER_STATUSES.includes(status)) {
+    params.push(status);
+    conditions.push(`o.status = $${params.length}`);
+  }
+
+  params.push(limit);
+  const limitParam = `$${params.length}`;
+
+  const result = await pool.query(
+    `
+    SELECT
+      o.order_id,
+      o.status,
+      o.order_type,
+      o.item_quantity,
+      o.created_at,
+      o.updated_at,
+      COALESCE(MAX(t.transaction_net), 0)::numeric AS net_amount,
+      COALESCE(
+        json_agg(
+          json_build_object(
+            'menu_name', oi.menu_name,
+            'item_quantity', oi.item_quantity,
+            'menu_price', oi.menu_price
+          )
+        ) FILTER (WHERE oi.order_item_id IS NOT NULL),
+        '[]'
+      ) AS items
+    FROM orders o
+    LEFT JOIN transactions t ON t.order_id = o.order_id
+    LEFT JOIN order_items oi ON oi.order_id = o.order_id
+    WHERE ${conditions.join(" AND ")}
+    GROUP BY o.order_id
+    ORDER BY o.created_at DESC
+    LIMIT ${limitParam}
+    `,
+    params
+  );
+
+  return result.rows.map((row) => ({
+    orderId: row.order_id,
+    status: row.status,
+    orderType: row.order_type,
+    itemQuantity: Number(row.item_quantity || 0),
+    netAmount: Number(row.net_amount || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    items: Array.isArray(row.items) ? row.items : [],
+  }));
+};

@@ -88,7 +88,7 @@ const toMenuSummary = (item) => ({
   restaurantCity: item.restaurant_city || undefined,
 });
 
-const fetchJson = async (urlPath) => {
+const fetchJson = async (urlPath, { bypassCache = false } = {}) => {
   const { baseUrl, internalApiKey, timeoutMs, cacheTtlMs, cacheMaxEntries } = getConfig();
   if (!internalApiKey) {
     return {
@@ -99,7 +99,7 @@ const fetchJson = async (urlPath) => {
   }
 
   const fullUrl = `${baseUrl}${urlPath}`;
-  if (cacheTtlMs > 0) {
+  if (!bypassCache && cacheTtlMs > 0) {
     const cached = getCachedEntry(fullUrl);
     if (cached) {
       return cached;
@@ -135,7 +135,9 @@ const fetchJson = async (urlPath) => {
       }
 
       const result = { ok: true, status: response.status, data };
-      setCachedEntry(fullUrl, result, cacheTtlMs, cacheMaxEntries);
+      if (!bypassCache) {
+        setCachedEntry(fullUrl, result, cacheTtlMs, cacheMaxEntries);
+      }
       return result;
     } catch (error) {
       const message =
@@ -306,6 +308,179 @@ export const getRestaurantMenu = async ({
 
   return {
     restaurant: toRestaurantSummary(restaurantResult.data.restaurant),
+    count: items.length,
+    items,
+  };
+};
+
+const fetchSellerRestaurantAndMenus = async (ownerId) => {
+  const id = Number.parseInt(ownerId, 10);
+  if (!Number.isInteger(id) || id <= 0) {
+    return { error: "Verified sellerId is required." };
+  }
+
+  const restaurantResult = await fetchJson(`/restaurant-owner/${id}`, {
+    bypassCache: true,
+  });
+  if (!restaurantResult.ok) {
+    if (restaurantResult.status === 404) {
+      return {
+        error:
+          "No restaurant found for this seller account. Set up your restaurant at /manage-restaurant.",
+      };
+    }
+    return { error: restaurantResult.error };
+  }
+
+  const restaurant = restaurantResult.data?.restaurant;
+  if (!restaurant?.restaurant_id) {
+    return { error: "Restaurant not found for this seller." };
+  }
+
+  const menuResult = await fetchJson(`/menu/${restaurant.restaurant_id}`, {
+    bypassCache: true,
+  });
+  if (!menuResult.ok) {
+    return { error: menuResult.error };
+  }
+
+  const rawMenus = Array.isArray(menuResult.data?.menus)
+    ? menuResult.data.menus
+    : [];
+
+  return {
+    restaurant: toRestaurantSummary(restaurant),
+    menus: rawMenus.map((item) => ({
+      menuId: item.menu_id,
+      name: item.menu_name,
+      description: item.menu_description || null,
+      category: item.menu_category || "Uncategorized",
+      price: Number(item.menu_price),
+      isAvailable: Boolean(item.is_available),
+    })),
+  };
+};
+
+export const getSellerMenuStats = async ({ ownerId } = {}) => {
+  const loaded = await fetchSellerRestaurantAndMenus(ownerId);
+  if (loaded.error) {
+    return { error: loaded.error };
+  }
+
+  const { restaurant, menus } = loaded;
+  const availableCount = menus.filter((m) => m.isAvailable).length;
+  const unavailableItems = menus.filter((m) => !m.isAvailable);
+
+  const categoryMap = new Map();
+  for (const item of menus) {
+    const key = item.category || "Uncategorized";
+    const entry = categoryMap.get(key) || {
+      category: key,
+      total: 0,
+      available: 0,
+      unavailable: 0,
+    };
+    entry.total += 1;
+    if (item.isAvailable) {
+      entry.available += 1;
+    } else {
+      entry.unavailable += 1;
+    }
+    categoryMap.set(key, entry);
+  }
+
+  const prices = menus
+    .map((m) => m.price)
+    .filter((p) => Number.isFinite(p) && p >= 0);
+
+  const priceSummary = prices.length
+    ? {
+        minPrice: Math.min(...prices),
+        maxPrice: Math.max(...prices),
+        averagePrice: Math.round(
+          prices.reduce((sum, p) => sum + p, 0) / prices.length
+        ),
+      }
+    : null;
+
+  return {
+    restaurant,
+    totalMenus: menus.length,
+    availableCount,
+    unavailableCount: unavailableItems.length,
+    categoryBreakdown: [...categoryMap.values()],
+    priceSummary,
+    unavailableItems: unavailableItems.slice(0, 10).map((m) => ({
+      menuId: m.menuId,
+      name: m.name,
+      category: m.category,
+      price: m.price,
+    })),
+  };
+};
+
+export const searchSellerMenus = async ({
+  ownerId,
+  query,
+  category,
+  available,
+  minPrice,
+  maxPrice,
+  limit,
+} = {}) => {
+  const loaded = await fetchSellerRestaurantAndMenus(ownerId);
+  if (loaded.error) {
+    return { error: loaded.error, items: [] };
+  }
+
+  const { restaurant, menus } = loaded;
+  const normalizedQuery =
+    typeof query === "string" && query.trim() ? query.trim().toLowerCase() : "";
+  const normalizedCategory =
+    typeof category === "string" && category.trim()
+      ? category.trim().toLowerCase()
+      : "";
+  const parsedMin =
+    minPrice !== undefined && minPrice !== null && Number.isFinite(Number(minPrice))
+      ? Number(minPrice)
+      : null;
+  const parsedMax =
+    maxPrice !== undefined && maxPrice !== null && Number.isFinite(Number(maxPrice))
+      ? Number(maxPrice)
+      : null;
+
+  const filtered = menus.filter((item) => {
+    if (normalizedQuery) {
+      const haystack = `${item.name || ""} ${item.description || ""}`.toLowerCase();
+      if (!haystack.includes(normalizedQuery)) return false;
+    }
+    if (normalizedCategory) {
+      if (!(item.category || "").toLowerCase().includes(normalizedCategory)) {
+        return false;
+      }
+    }
+    if (typeof available === "boolean" && item.isAvailable !== available) {
+      return false;
+    }
+    if (parsedMin !== null && item.price < parsedMin) {
+      return false;
+    }
+    if (parsedMax !== null && item.price > parsedMax) {
+      return false;
+    }
+    return true;
+  });
+
+  const parsedLimit = Number.parseInt(limit, 10);
+  const boundedLimit =
+    Number.isInteger(parsedLimit) && parsedLimit > 0
+      ? Math.min(parsedLimit, 50)
+      : 15;
+
+  const items = filtered.slice(0, boundedLimit);
+  return {
+    restaurant,
+    totalMatched: filtered.length,
     count: items.length,
     items,
   };

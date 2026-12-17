@@ -202,6 +202,91 @@ const makeClient = () => ({
       return { rows: [job], rowCount: 1 };
     }
 
+    if (norm.startsWith("SELECT COUNT(*)::int AS total_orders")) {
+      const sellerId = Number(params[0]);
+      const matching = [...state.orders.values()].filter((o) => {
+        if (o.seller_id !== sellerId) return false;
+        const ts = new Date(
+          norm.includes("o.updated_at") ? o.updated_at : o.created_at
+        ).getTime();
+        if (params[1] && ts < new Date(params[1]).getTime()) return false;
+        if (params[2] && ts >= new Date(params[2]).getTime()) return false;
+        return true;
+      });
+      const countStatus = (s) => matching.filter((o) => o.status === s).length;
+      const paid = matching.filter(
+        (o) => !["Waiting", "Pending", "Cancelled"].includes(o.status)
+      );
+      const netRevenue = paid.reduce((sum, o) => {
+        const tx = state.transactions.find((t) => t.order_id === o.order_id);
+        return sum + Number(tx?.transaction_net || 0);
+      }, 0);
+      return {
+        rows: [
+          {
+            total_orders: matching.length,
+            waiting: countStatus("Waiting"),
+            pending: countStatus("Pending"),
+            preparing: countStatus("Preparing"),
+            delivering: countStatus("Delivering"),
+            completed: countStatus("Completed"),
+            cancelled: countStatus("Cancelled"),
+            active_orders: countStatus("Preparing") + countStatus("Delivering"),
+            paid_orders: paid.length,
+            total_items_sold: paid.reduce(
+              (sum, o) => sum + Number(o.item_quantity || 0),
+              0
+            ),
+            net_revenue: netRevenue,
+          },
+        ],
+        rowCount: 1,
+      };
+    }
+
+    if (norm.startsWith("SELECT COUNT(*) FILTER (WHERE status = 'Waiting')::int AS waiting")) {
+      const sellerId = Number(params[0]);
+      const sellerOrders = [...state.orders.values()].filter(
+        (o) => o.seller_id === sellerId
+      );
+      const countStatus = (s) => sellerOrders.filter((o) => o.status === s).length;
+      return {
+        rows: [
+          {
+            waiting: countStatus("Waiting"),
+            pending: countStatus("Pending"),
+            preparing: countStatus("Preparing"),
+            delivering: countStatus("Delivering"),
+            active_total: countStatus("Preparing") + countStatus("Delivering"),
+          },
+        ],
+        rowCount: 1,
+      };
+    }
+
+    if (norm.startsWith("SELECT o.order_id, o.status, o.order_type, o.item_quantity")) {
+      const sellerId = Number(params[0]);
+      const limit = Number(params[params.length - 1] || 10);
+      let rows = [...state.orders.values()].filter((o) => o.seller_id === sellerId);
+      if (norm.includes("o.status IN ('Preparing', 'Delivering')")) {
+        rows = rows.filter((o) => ["Preparing", "Delivering"].includes(o.status));
+      } else if (norm.includes("o.status = $")) {
+        const statusParam = params[params.length - 2];
+        rows = rows.filter((o) => o.status === statusParam);
+      }
+      rows = rows.slice(0, limit).map((o) => ({
+        order_id: o.order_id,
+        status: o.status,
+        order_type: o.order_type || "CART",
+        item_quantity: o.item_quantity || 1,
+        created_at: o.created_at || "2026-12-14T10:00:00.000Z",
+        updated_at: o.updated_at || "2026-12-14T10:00:00.000Z",
+        net_amount: 0,
+        items: state.orderItems.filter((i) => i.order_id === o.order_id),
+      }));
+      return { rows, rowCount: rows.length };
+    }
+
     throw new Error(`Unexpected SQL in mock: ${norm}`);
   },
   release() {},
@@ -518,4 +603,67 @@ test("POST /pay-order handles signature check, expire/cancel, deny, settlement, 
   assert.equal(settleRes.status, 200);
   assert.equal(state.jobs.length, 1);
   assert.equal(state.jobs[0].routing_key, "order.payment.settled");
+});
+
+test("internal seller order-stats and orders endpoints enforce internal_service auth and return live/windowed counts", async () => {
+  const sellerToken = jwt.sign({ userId: 77, role: "seller" }, process.env.JWT_SECRET);
+
+  // Non-internal caller is rejected
+  const forbidden = await injectRequest(app, {
+    method: "GET",
+    url: "/internal/seller/77/order-stats",
+    headers: { Authorization: `Bearer ${sellerToken}` },
+  });
+  assert.equal(forbidden.status, 403);
+
+  // Empty seller returns 200 with zero counts (not 404)
+  const emptyStats = await injectRequest(app, {
+    method: "GET",
+    url: "/internal/seller/77/order-stats",
+    headers: { Authorization: `Bearer ${process.env.INTERNAL_API_KEY}` },
+  });
+  assert.equal(emptyStats.status, 200);
+  assert.equal(emptyStats.json.stats.totalOrders, 0);
+  assert.equal(emptyStats.json.stats.liveQueue.preparing, 0);
+
+  state.orders.set(501, {
+    order_id: 501,
+    seller_id: 77,
+    status: "Preparing",
+    item_quantity: 2,
+    created_at: "2026-12-14T08:00:00.000Z",
+    updated_at: "2026-12-14T08:05:00.000Z",
+  });
+  state.orders.set(502, {
+    order_id: 502,
+    seller_id: 77,
+    status: "Completed",
+    item_quantity: 3,
+    created_at: "2026-12-14T09:00:00.000Z",
+    updated_at: "2026-12-14T09:30:00.000Z",
+  });
+  state.transactions.push({ order_id: 501, transaction_net: 40000 });
+  state.transactions.push({ order_id: 502, transaction_net: 60000 });
+
+  const statsRes = await injectRequest(app, {
+    method: "GET",
+    url: "/internal/seller/77/order-stats?startDate=2026-12-14T00:00:00.000Z&endDate=2026-12-15T00:00:00.000Z",
+    headers: { Authorization: `Bearer ${process.env.INTERNAL_API_KEY}` },
+  });
+  assert.equal(statsRes.status, 200);
+  assert.equal(statsRes.json.stats.totalOrders, 2);
+  assert.equal(statsRes.json.stats.statusBreakdown.preparing, 1);
+  assert.equal(statsRes.json.stats.statusBreakdown.completed, 1);
+  assert.equal(statsRes.json.stats.totalItemsSold, 5);
+  assert.equal(statsRes.json.stats.netRevenue, 100000);
+  assert.equal(statsRes.json.stats.liveQueue.preparing, 1);
+
+  const listRes = await injectRequest(app, {
+    method: "GET",
+    url: "/internal/seller/77/orders?status=Preparing&limit=5",
+    headers: { Authorization: `Bearer ${process.env.INTERNAL_API_KEY}` },
+  });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.json.orders.length, 1);
+  assert.equal(listRes.json.orders[0].orderId, 501);
 });

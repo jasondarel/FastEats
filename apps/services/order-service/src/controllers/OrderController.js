@@ -50,6 +50,8 @@ import {
   getCartAddsOnItemService,
   getSellerSummaryService,
   getSellerOrderSummaryService,
+  getInternalSellerOrderStatsService,
+  getInternalSellerOrdersService,
 } from "../service/orderService.js";
 import crypto from "crypto";
 import {
@@ -661,6 +663,15 @@ export const getOrderWithItemsByOrderIdController = async (req, res) => {
     if (!order) {
       logger.warn("Order not found:", order_id);
       return responseError(res, 404, "Order not found");
+    }
+
+    if (role !== "internal_service") {
+      const isBuyerOwner = role === "user" && order.user_id === userId;
+      const isSellerOwner = role === "seller" && order.seller_id === userId;
+      if (!isBuyerOwner && !isSellerOwner) {
+        logger.warn(`Unauthorized access attempt by ${role} ${userId} on order ${order_id}`);
+        return responseError(res, 403, "You are not authorized to view this order");
+      }
     }
 
     let totalAddonPrice = 0;
@@ -1411,17 +1422,14 @@ export const getOrderByIdController = async (req, res) => {
       return responseError(res, 404, "Order Not Found");
     }
 
-    if (role === "user") {
-      if (result.user_id !== userId) {
+    if (role !== "internal_service") {
+      const isBuyerOwner = role === "user" && result.user_id === userId;
+      const isSellerOwner = role === "seller" && result.seller_id === userId;
+      if (!isBuyerOwner && !isSellerOwner) {
         logger.warn(
-          `Unauthorized access attempt by user ${userId} on order ${order_id}`
+          `Unauthorized access attempt by ${role} ${userId} on order ${order_id}`
         );
-      }
-    } else if (role === "seller") {
-      if (result.seller_id !== userId) {
-        logger.warn(
-          `Unauthorized access attempt by seller ${userId} on order ${order_id}`
-        );
+        return responseError(res, 403, "You are not authorized to view this order");
       }
     }
 
@@ -1793,6 +1801,9 @@ export const payOrderController = async (req, res) => {
 
 export const updateOrder = async (req, res) => {
   logger.info("UPDATE ORDER CONTROLLER");
+  if (req.user?.role !== "internal_service") {
+    return responseError(res, 403, "You are not authorized to update this order");
+  }
   try {
     const { order_id } = req.params;
     const { status } = req.body;
@@ -1834,6 +1845,9 @@ export const updateOrder = async (req, res) => {
 
 export const deleteOrder = async (req, res) => {
   logger.info("DELETE ORDER CONTROLLER");
+  if (req.user?.role !== "internal_service") {
+    return responseError(res, 403, "You are not authorized to delete this order");
+  }
   try {
     const { order_id } = req.params;
     const result = await deleteOrderService(order_id);
@@ -1896,6 +1910,14 @@ export const checkMidtransStatusController = async (req, res) => {
 export const saveSnapTokenController = async (req, res) => {
   logger.info("SAVE SNAP TOKEN CONTROLLER");
   const { order_id, snap_token } = req.body;
+  const { userId, role } = req.user;
+  const order = await getOrderByIdService(order_id);
+  if (!order) {
+    return responseError(res, 404, "Order not found");
+  }
+  if (role !== "internal_service" && order.user_id !== userId) {
+    return responseError(res, 403, "You are not authorized to update this order");
+  }
   const response = await saveSnapTokenService(order_id, snap_token);
   if (!response) {
     logger.error("Failed to save snap token");
@@ -1914,7 +1936,15 @@ export const saveSnapTokenController = async (req, res) => {
 export const getSnapTokenController = async (req, res) => {
   logger.info("GET SNAP TOKEN CONTROLLER");
   const { order_id } = req.params;
+  const { userId, role } = req.user;
   try {
+    const order = await getOrderByIdService(order_id);
+    if (!order) {
+      return responseError(res, 404, "Order not found");
+    }
+    if (role !== "internal_service" && order.user_id !== userId) {
+      return responseError(res, 403, "You are not authorized to view this snap token");
+    }
     const response = await getSnapTokenService(order_id);
     if (!response) {
       logger.warn(`Snap token not found for order ${order_id}`);
@@ -2904,5 +2934,132 @@ export const getHealthController = async (_req, res) => {
   } catch (error) {
     logger.error("Health check error:", error);
     return res.status(500).json({ status: "ERROR", error: error.message });
+  }
+};
+
+const ALLOWED_INTERNAL_STATUS_FILTERS = new Set([
+  "Waiting",
+  "Pending",
+  "Preparing",
+  "Delivering",
+  "Completed",
+  "Cancelled",
+  "active",
+  "paid",
+]);
+
+const parseInternalSellerQuery = (req) => {
+  const sellerId = Number.parseInt(req.params.sellerId, 10);
+  if (!Number.isInteger(sellerId) || sellerId <= 0) {
+    return { error: "Invalid sellerId" };
+  }
+
+  const { startDate, endDate, dateField, status, limit } = req.query || {};
+  const resolvedDateField =
+    dateField === "updated_at" ? "updated_at" : "created_at";
+
+  let parsedStart = null;
+  if (typeof startDate === "string" && startDate.trim()) {
+    const d = new Date(startDate);
+    if (Number.isNaN(d.getTime())) {
+      return { error: "Invalid startDate" };
+    }
+    parsedStart = d.toISOString();
+  }
+
+  let parsedEnd = null;
+  if (typeof endDate === "string" && endDate.trim()) {
+    const d = new Date(endDate);
+    if (Number.isNaN(d.getTime())) {
+      return { error: "Invalid endDate" };
+    }
+    parsedEnd = d.toISOString();
+  }
+
+  let resolvedStatus = null;
+  if (typeof status === "string" && status.trim()) {
+    if (!ALLOWED_INTERNAL_STATUS_FILTERS.has(status.trim())) {
+      return { error: "Invalid status filter" };
+    }
+    resolvedStatus = status.trim();
+  }
+
+  const parsedLimit = Number.parseInt(limit, 10);
+  const resolvedLimit =
+    Number.isInteger(parsedLimit) && parsedLimit > 0
+      ? Math.min(parsedLimit, 25)
+      : 10;
+
+  return {
+    sellerId,
+    startDate: parsedStart,
+    endDate: parsedEnd,
+    dateField: resolvedDateField,
+    status: resolvedStatus,
+    limit: resolvedLimit,
+  };
+};
+
+export const getInternalSellerOrderStatsController = async (req, res) => {
+  if (req.user?.role !== "internal_service") {
+    return responseError(res, 403, "Forbidden: internal service access only");
+  }
+
+  const parsed = parseInternalSellerQuery(req);
+  if (parsed.error) {
+    return responseError(res, 400, parsed.error);
+  }
+
+  try {
+    const stats = await getInternalSellerOrderStatsService({
+      sellerId: parsed.sellerId,
+      startDate: parsed.startDate,
+      endDate: parsed.endDate,
+      dateField: parsed.dateField,
+    });
+
+    return responseSuccess(
+      res,
+      200,
+      "Seller order stats fetched successfully",
+      "stats",
+      stats
+    );
+  } catch (error) {
+    logger.error("Error fetching internal seller order stats:", error);
+    return responseError(res, 500, "Internal server error");
+  }
+};
+
+export const getInternalSellerOrdersController = async (req, res) => {
+  if (req.user?.role !== "internal_service") {
+    return responseError(res, 403, "Forbidden: internal service access only");
+  }
+
+  const parsed = parseInternalSellerQuery(req);
+  if (parsed.error) {
+    return responseError(res, 400, parsed.error);
+  }
+
+  try {
+    const orders = await getInternalSellerOrdersService({
+      sellerId: parsed.sellerId,
+      status: parsed.status,
+      startDate: parsed.startDate,
+      endDate: parsed.endDate,
+      dateField: parsed.dateField,
+      limit: parsed.limit,
+    });
+
+    return responseSuccess(
+      res,
+      200,
+      "Seller orders fetched successfully",
+      "orders",
+      orders
+    );
+  } catch (error) {
+    logger.error("Error fetching internal seller orders:", error);
+    return responseError(res, 500, "Internal server error");
   }
 };
