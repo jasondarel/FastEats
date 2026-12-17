@@ -9,22 +9,23 @@ import {
   ORDER_QUEUES,
   ORDER_ROUTING_KEYS,
 } from "../../config/rabbitMQInit.js";
+import { retryOrDeadLetter } from "./workerRetry.js";
 
 const MAX_ATTEMPTS = process.env.ORDER_COMPLETED_WORKER_MAX_ATTEMPTS
   ? Number(process.env.ORDER_COMPLETED_WORKER_MAX_ATTEMPTS)
   : 3;
-const RETRY_DELAY_MS = process.env.ORDER_COMPLETED_WORKER_RETRY_DELAY_MS
-  ? Number(process.env.ORDER_COMPLETED_WORKER_RETRY_DELAY_MS)
-  : 2000;
+const PREFETCH = process.env.ORDER_COMPLETED_WORKER_PREFETCH
+  ? Number(process.env.ORDER_COMPLETED_WORKER_PREFETCH)
+  : 10;
 
 const SOCKET_EVENTS_CHANNEL =
   process.env.SOCKET_EVENTS_CHANNEL || "fasteats:order:events";
 
-const QUEUE_NAME = ORDER_QUEUES.find(
+const QUEUE_DEF = ORDER_QUEUES.find(
   (queue) => queue.routingKey === ORDER_ROUTING_KEYS.COMPLETED
-).name;
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+);
+const QUEUE_NAME = QUEUE_DEF.name;
+const RETRY_QUEUE_NAME = QUEUE_DEF.retryQueue ?? `${QUEUE_NAME}_retry`;
 
 const claimJob = async (eventId) => {
   const result = await pool.query(
@@ -102,31 +103,16 @@ const publishStatusChanged = async (order) => {
   );
 };
 
-const handleFailure = async (channel, msg, job, error) => {
-  const attempts = job.attempts;
-  const exhausted = attempts >= MAX_ATTEMPTS;
-
-  await pool.query(
-    `UPDATE order_jobs
-     SET status = $2, last_error = $3, updated_at = NOW()
-     WHERE id = $1`,
-    [job.id, exhausted ? "failed" : "published", String(error?.message || error)]
-  );
-
-  if (exhausted) {
-    logger.error(
-      `☠️ order.completed exhausted ${attempts} attempts for job ${job.id}; sending to DLQ`
-    );
-    channel.nack(msg, false, false);
-    return;
-  }
-
-  logger.warn(
-    `🔁 order.completed attempt ${attempts}/${MAX_ATTEMPTS} failed for job ${job.id}; retrying`
-  );
-  await sleep(RETRY_DELAY_MS);
-  channel.nack(msg, false, true);
-};
+const handleFailure = (channel, msg, job, error) =>
+  retryOrDeadLetter({
+    channel,
+    msg,
+    job,
+    error,
+    maxAttempts: MAX_ATTEMPTS,
+    retryQueue: RETRY_QUEUE_NAME,
+    label: "order.completed",
+  });
 
 export const handleOrderCompletedMessage = async (channel, msg) => {
   let envelope;
@@ -267,7 +253,7 @@ export const startOrderCompletedWorker = async (existingChannel) => {
     return activeConsumerTag;
   }
 
-  await channel.prefetch(1);
+  await channel.prefetch(PREFETCH);
 
   const { consumerTag } = await channel.consume(QUEUE_NAME, (msg) => {
     if (!msg) return;

@@ -26,13 +26,23 @@ export const NOTIFICATION_ROUTING_KEYS = {
   COMPLETED: process.env.EMAIL_COMPLETED_ORDER_ROUTE || "completed_order",
 };
 
+export const ORDER_RETRY_DELAY_MS = process.env.ORDER_RETRY_DELAY_MS
+  ? Number(process.env.ORDER_RETRY_DELAY_MS)
+  : 2000;
+
 export const ORDER_QUEUES = [
   { name: process.env.ORDER_PAYMENT_CREATE_QUEUE || "order_payment_create_queue", routingKey: ORDER_ROUTING_KEYS.PAYMENT_CREATE },
   { name: process.env.ORDER_PAYMENT_SETTLED_QUEUE || "order_payment_settled_queue", routingKey: ORDER_ROUTING_KEYS.PAYMENT_SETTLED },
   { name: process.env.ORDER_DELIVERING_QUEUE || "order_delivering_queue", routingKey: ORDER_ROUTING_KEYS.DELIVERING },
   { name: process.env.ORDER_COMPLETED_QUEUE || "order_completed_queue", routingKey: ORDER_ROUTING_KEYS.COMPLETED },
   { name: process.env.ORDER_CANCEL_MIDTRANS_QUEUE || "order_cancel_midtrans_queue", routingKey: ORDER_ROUTING_KEYS.CANCEL_MIDTRANS },
-];
+].map((queue) => ({
+  ...queue,
+  retryQueue: `${queue.name}_retry`,
+}));
+
+export const getRetryQueueName = (routingKey) =>
+  ORDER_QUEUES.find((queue) => queue.routingKey === routingKey)?.retryQueue ?? null;
 
 const EXCHANGE_TYPE = "direct";
 const RETRY_DELAY_MS = 5000;
@@ -81,12 +91,21 @@ const setupTopology = async (amqpChannel) => {
   await amqpChannel.assertQueue(ORDER_DEAD_LETTER_QUEUE, { durable: true });
   await amqpChannel.bindQueue(ORDER_DEAD_LETTER_QUEUE, ORDER_DEAD_LETTER_EXCHANGE, ORDER_DEAD_LETTER_ROUTING_KEY);
 
-  for (const { name, routingKey } of ORDER_QUEUES) {
+  for (const { name, routingKey, retryQueue } of ORDER_QUEUES) {
     await amqpChannel.assertQueue(name, {
       durable: true,
       arguments: buildDeadLetterArguments(),
     });
     await amqpChannel.bindQueue(name, ORDER_EXCHANGE, routingKey);
+
+    await amqpChannel.assertQueue(retryQueue, {
+      durable: true,
+      arguments: {
+        "x-message-ttl": ORDER_RETRY_DELAY_MS,
+        "x-dead-letter-exchange": ORDER_EXCHANGE,
+        "x-dead-letter-routing-key": routingKey,
+      },
+    });
   }
 };
 
@@ -159,6 +178,19 @@ export const getChannel = async () => {
     await rabbitMQInit();
   }
   return channel;
+};
+
+export const createConsumerChannel = async () => {
+  if (!connection) {
+    await rabbitMQInit();
+  }
+  if (!connection) return null;
+
+  const consumerChannel = await connection.createChannel();
+  consumerChannel.on("error", (error) => {
+    logger.error("❌ RabbitMQ consumer channel error:", error);
+  });
+  return consumerChannel;
 };
 
 export const closeRabbitMQ = async () => {
