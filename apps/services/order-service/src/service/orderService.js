@@ -482,8 +482,8 @@ export const deleteCartExceptionService = async (userId, restaurantId) => {
   return result.rows[0];
 };
 
-export const deleteUserCartService = async (userId) => {
-  const result = await pool.query(
+export const deleteUserCartService = async (userId, paramPool = pool) => {
+  const result = await paramPool.query(
     `DELETE FROM carts WHERE user_id = $1 RETURNING *`,
     [userId]
   );

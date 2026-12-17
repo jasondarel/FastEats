@@ -26,9 +26,13 @@ logger.info(
   `NOTIFICATION_SERVICE_URL: ${process.env.NOTIFICATION_SERVICE_URL}`
 );
 
+const PROXY_TIMEOUT_MS = Number(process.env.GATEWAY_PROXY_TIMEOUT_MS || 15000);
+
 const restaurantProxy = createProxyMiddleware({
   target: process.env.RESTAURANT_SERVICE_URL || "http://localhost:5003",
   changeOrigin: true,
+  proxyTimeout: PROXY_TIMEOUT_MS,
+  timeout: PROXY_TIMEOUT_MS,
   onProxyReq: (proxyReq, req) => {
     logger.info(
       `Restaurant Service - Proxying request: ${req.method} ${req.originalUrl}`
@@ -50,6 +54,8 @@ const restaurantProxy = createProxyMiddleware({
 const userProxy = createProxyMiddleware({
   target: process.env.USER_SERVICE_URL || "http://localhost:5002",
   changeOrigin: false,
+  proxyTimeout: PROXY_TIMEOUT_MS,
+  timeout: PROXY_TIMEOUT_MS,
   headers: {
     "X-Forwarded-Host": process.env.DOMAIN_URL || process.env.CLIENT_URL,
     "X-Forwarded-Proto": "https",
@@ -77,6 +83,8 @@ const userProxy = createProxyMiddleware({
 const orderProxy = createProxyMiddleware({
   target: process.env.ORDER_SERVICE_URL || "http://localhost:5004",
   changeOrigin: true,
+  proxyTimeout: PROXY_TIMEOUT_MS,
+  timeout: PROXY_TIMEOUT_MS,
   pathRewrite: (path, req) => {
     if (path.startsWith("/order/socket.io")) {
       return path.replace("/order", "");
@@ -104,6 +112,8 @@ const orderProxy = createProxyMiddleware({
 const notificationProxy = createProxyMiddleware({
   target: process.env.NOTIFICATION_SERVICE_URL || "http://localhost:5005",
   changeOrigin: true,
+  proxyTimeout: PROXY_TIMEOUT_MS,
+  timeout: PROXY_TIMEOUT_MS,
   onProxyReq: (proxyReq, req) => {
     logger.info(
       `Notification Service - Proxying request: ${req.method} ${req.originalUrl}`
@@ -126,6 +136,8 @@ const notificationProxy = createProxyMiddleware({
 const chatProxy = createProxyMiddleware({
   target: process.env.CHAT_SERVICE_URL || "http://localhost:5005",
   changeOrigin: true,
+  proxyTimeout: PROXY_TIMEOUT_MS,
+  timeout: PROXY_TIMEOUT_MS,
   pathRewrite: (path, req) => {
     if (path.startsWith("/chat/socket.io")) {
       return path.replace("/chat", "");
@@ -153,6 +165,8 @@ const chatProxy = createProxyMiddleware({
 const aiProxy = createProxyMiddleware({
   target: process.env.AI_SERVICE_URL || "http://localhost:5055",
   changeOrigin: true,
+  proxyTimeout: PROXY_TIMEOUT_MS,
+  timeout: PROXY_TIMEOUT_MS,
 });
 
 app.use("/ai", aiProxy);

@@ -107,6 +107,7 @@ const createSnapTransaction = async (orderId, payload) => {
         "Content-Type": "application/json",
         Authorization: base64Auth,
       },
+      timeout: Number(process.env.MIDTRANS_HTTP_TIMEOUT_MS || 10000),
     }
   );
 

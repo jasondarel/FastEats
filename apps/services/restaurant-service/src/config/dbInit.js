@@ -39,6 +39,17 @@ const pool = new Pool({
   database: dbName,
   password: process.env.DB_PASSWORD ? String(process.env.DB_PASSWORD) : "",
   port: process.env.DB_PORT ? Number(process.env.DB_PORT) : 5432,
+  max: process.env.DB_POOL_MAX ? Number(process.env.DB_POOL_MAX) : 25,
+  idleTimeoutMillis: process.env.DB_POOL_IDLE_TIMEOUT_MS
+    ? Number(process.env.DB_POOL_IDLE_TIMEOUT_MS)
+    : 30000,
+  connectionTimeoutMillis: process.env.DB_POOL_CONNECTION_TIMEOUT_MS
+    ? Number(process.env.DB_POOL_CONNECTION_TIMEOUT_MS)
+    : 3000,
+});
+
+pool.on("error", (err) => {
+  logger.error("Unexpected database pool error:", err);
 });
 
 const testDatabase = async () => {

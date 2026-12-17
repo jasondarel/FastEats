@@ -63,6 +63,12 @@ import {
 import { getRedisClient } from "../config/redisInit.js";
 
 const GLOBAL_SERVICE_URL = process.env.GLOBAL_SERVICE_URL;
+const RESTAURANT_SERVICE_URL =
+  process.env.RESTAURANT_SERVICE_URL ||
+  (GLOBAL_SERVICE_URL ? `${GLOBAL_SERVICE_URL}/restaurant` : "http://localhost:5003");
+const INTERNAL_HTTP_TIMEOUT_MS = Number(
+  process.env.INTERNAL_HTTP_TIMEOUT_MS || 5000
+);
 const CLIENT_URL = process.env.CLIENT_URL;
 const internalAPIKey = process.env.INTERNAL_API_KEY;
 
@@ -201,14 +207,12 @@ const respondWithExistingOrder = (res, existingOrder) =>
 
 export const createOrderController = async (req, res) => {
   logger.info("CREATE ORDER CONTROLLER");
-  const client = await pool.connect();
   try {
     const userId = req.user?.userId;
     const authHeader = req.headers.authorization;
 
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
       logger.warn("Unauthorized access attempt", { userId });
-      client.release();
       return responseError(res, 401, "Unauthorized: Missing or invalid token");
     }
 
@@ -224,18 +228,25 @@ export const createOrderController = async (req, res) => {
         logger.info(
           `♻️ Returning existing order ${existingOrder.order_id} for Idempotency-Key`
         );
-        client.release();
         return respondWithExistingOrder(res, existingOrder);
       }
     }
 
     const orderReq = req.body;
-    const addsOnData = JSON.parse(orderReq.addsOnData || "[]");
+    let addsOnData;
+    try {
+      addsOnData =
+        typeof orderReq.addsOnData === "string"
+          ? JSON.parse(orderReq.addsOnData || "[]")
+          : orderReq.addsOnData ?? [];
+    } catch {
+      logger.warn("Invalid addsOnData JSON", { userId });
+      return responseError(res, 400, "Invalid addsOnData format");
+    }
     orderReq.orderType = "CHECKOUT";
 
     if (!orderReq.menuId || !orderReq.quantity) {
       logger.warn("Order creation failed: Missing required fields", { userId });
-      client.release();
       return responseError(res, 400, "Missing required fields");
     }
 
@@ -244,7 +255,6 @@ export const createOrderController = async (req, res) => {
         menuId: orderReq.menuId,
         userId,
       });
-      client.release();
       return responseError(res, 400, "Invalid menuId");
     }
 
@@ -256,12 +266,13 @@ export const createOrderController = async (req, res) => {
     try {
       logger.info("Fetching menu data", { menuId: orderReq.menuId });
       menuResponse = await axios.get(
-        `${GLOBAL_SERVICE_URL}/restaurant/menu-by-Id/${orderReq.menuId}`,
+        `${RESTAURANT_SERVICE_URL}/menu-by-Id/${orderReq.menuId}`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
+          timeout: INTERNAL_HTTP_TIMEOUT_MS,
         }
       );
     } catch (error) {
@@ -269,7 +280,6 @@ export const createOrderController = async (req, res) => {
         menuId: orderReq.menuId,
         error: error.message,
       });
-      client.release();
       return responseError(res, 500, "Failed to fetch menu data");
     }
 
@@ -279,17 +289,17 @@ export const createOrderController = async (req, res) => {
       logger.info("Fetching restaurant data", { restaurantId });
 
       restaurantResponse = await axios.get(
-        `${GLOBAL_SERVICE_URL}/restaurant/restaurant/${restaurantId}`,
+        `${RESTAURANT_SERVICE_URL}/restaurant/${restaurantId}`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
+          timeout: INTERNAL_HTTP_TIMEOUT_MS,
         }
       );
     } catch (error) {
       logger.error("Failed to fetch restaurant data", { error: error.message });
-      client.release();
       return responseError(res, 500, "Failed to fetch restaurant data");
     }
 
@@ -300,7 +310,6 @@ export const createOrderController = async (req, res) => {
         userId,
         restaurantId: orderReq.restaurantId,
       });
-      client.release();
       return responseError(
         res,
         403,
@@ -357,6 +366,8 @@ export const createOrderController = async (req, res) => {
       orderReq.itemPrice ?? orderReq.item_price ?? fallbackItemPrice
     );
 
+    // Acquire a DB connection only for the short write transaction.
+    const client = await pool.connect();
     try {
       await client.query("BEGIN");
 
@@ -369,7 +380,6 @@ export const createOrderController = async (req, res) => {
       if (!order) {
         logger.error("Failed to create order", { userId });
         await client.query("ROLLBACK");
-        client.release();
         return responseError(res, 500, "Failed to create order");
       }
       logger.info("Creating order item", {
@@ -390,7 +400,6 @@ export const createOrderController = async (req, res) => {
           menuId: orderReq.menuId,
         });
         await client.query("ROLLBACK");
-        client.release();
         return responseError(res, 500, "Failed to create order item");
       }
 
@@ -478,7 +487,6 @@ export const createOrderController = async (req, res) => {
         } catch (addOnError) {
           logger.error("Error creating add-ons", { error: addOnError.message });
           await client.query("ROLLBACK");
-          client.release();
           return responseError(
             res,
             500,
@@ -507,7 +515,6 @@ export const createOrderController = async (req, res) => {
         paymentJobId: paymentJob?.id ?? null,
       });
 
-      client.release();
       await armOrderExpiry(order.order_id);
       return responseSuccess(
         res,
@@ -522,8 +529,7 @@ export const createOrderController = async (req, res) => {
         }
       );
     } catch (error) {
-      await client.query("ROLLBACK");
-      client.release();
+      await client.query("ROLLBACK").catch(() => {});
 
       if (error.code === "23505" && idempotencyKey) {
         const existingOrder = await getOrderByIdempotencyKeyService(
@@ -542,6 +548,8 @@ export const createOrderController = async (req, res) => {
         error: error.message,
       });
       return responseError(res, 500, "Database error while creating order");
+    } finally {
+      client.release();
     }
   } catch (error) {
     logger.error("Internal server error", { error: error.message });
@@ -2670,12 +2678,13 @@ export const checkoutCartController = async (req, res) => {
 
           logger.info("Fetching menu data", { menuId });
           const menuRes = await axios.get(
-            `${GLOBAL_SERVICE_URL}/restaurant/menu-by-Id/${menuId}`,
+            `${RESTAURANT_SERVICE_URL}/menu-by-Id/${menuId}`,
             {
               headers: {
                 Authorization: `Bearer ${token}`,
                 "Content-Type": "application/json",
               },
+              timeout: INTERNAL_HTTP_TIMEOUT_MS,
             }
           );
 
@@ -2691,12 +2700,13 @@ export const checkoutCartController = async (req, res) => {
             logger.info("Fetching restaurant data", { restaurantId });
 
             const restaurantRes = await axios.get(
-              `${GLOBAL_SERVICE_URL}/restaurant/restaurant/${restaurantId}`,
+              `${RESTAURANT_SERVICE_URL}/restaurant/${restaurantId}`,
               {
                 headers: {
                   Authorization: `Bearer ${token}`,
                   "Content-Type": "application/json",
                 },
+                timeout: INTERNAL_HTTP_TIMEOUT_MS,
               }
             );
 
@@ -2855,12 +2865,10 @@ export const checkoutCartController = async (req, res) => {
       }
 
       logger.info("Resetting cart");
-      await deleteUserCartService(userId);
+      await deleteUserCartService(userId, client);
       await client.query("COMMIT");
-      client.release();
     } catch (err) {
-      await client.query("ROLLBACK");
-      client.release();
+      await client.query("ROLLBACK").catch(() => {});
 
       if (err.code === "23505" && idempotencyKey) {
         const existingOrder = await getOrderByIdempotencyKeyService(
@@ -2881,6 +2889,8 @@ export const checkoutCartController = async (req, res) => {
         orderId: order?.order_id,
       });
       throw err;
+    } finally {
+      client.release();
     }
 
     await armOrderExpiry(order.order_id);
