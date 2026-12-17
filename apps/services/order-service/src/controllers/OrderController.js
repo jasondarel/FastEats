@@ -29,6 +29,10 @@ import {
   createOrderItemService,
   getAllOrdersWithItemsService,
   getOrderItemsByOrderIdService,
+  getOrderItemsByOrderIdsService,
+  getOrderAddsOnCategoriesByItemIdsService,
+  getOrderAddsOnItemsByCategoryIdsService,
+  getOrderJobCountsByStatusService,
   getAllOrderWithItemsByOrderIdService,
   createPaymentCreateOrderJobService,
   createPaymentSettledOrderJobService,
@@ -66,6 +70,9 @@ const GLOBAL_SERVICE_URL = process.env.GLOBAL_SERVICE_URL;
 const RESTAURANT_SERVICE_URL =
   process.env.RESTAURANT_SERVICE_URL ||
   (GLOBAL_SERVICE_URL ? `${GLOBAL_SERVICE_URL}/restaurant` : "http://localhost:5003");
+const USER_SERVICE_URL =
+  process.env.USER_SERVICE_URL ||
+  (GLOBAL_SERVICE_URL ? `${GLOBAL_SERVICE_URL}/user` : "http://localhost:5002");
 const INTERNAL_HTTP_TIMEOUT_MS = Number(
   process.env.INTERNAL_HTTP_TIMEOUT_MS || 5000
 );
@@ -627,9 +634,10 @@ export const getOrdersController = async (req, res) => {
 
 export const getAllOrdersWithItemsController = async (req, res) => {
   logger.info("GET ALL ORDERS WITH ITEMS CONTROLLER");
-  const { userId, role } = req.user;
+  const { userId } = req.user;
+  const { limit, offset } = req.query;
   try {
-    const orders = await getAllOrdersWithItemsService({ userId });
+    const orders = await getAllOrdersWithItemsService({ userId, limit, offset });
     return responseSuccess(
       res,
       200,
@@ -1947,134 +1955,111 @@ export const getOrdersByRestaurantIdController = async (req, res) => {
       return responseError(res, 404, "No orders found for this seller");
     }
 
-    const ordersWithDetails = await Promise.all(
-      sellerOrders.map(async (order) => {
+    const orderIds = sellerOrders.map((o) => o.order_id);
+    const allItems = await getOrderItemsByOrderIdsService(orderIds);
+    const itemIds = allItems.map((i) => i.order_item_id);
+    const allCategories = await getOrderAddsOnCategoriesByItemIdsService(itemIds);
+    const categoryIds = allCategories.map((c) => c.category_id);
+    const allAddOnItems = await getOrderAddsOnItemsByCategoryIdsService(categoryIds);
+
+    const itemsByOrder = new Map();
+    for (const item of allItems) {
+      const list = itemsByOrder.get(item.order_id) || [];
+      list.push(item);
+      itemsByOrder.set(item.order_id, list);
+    }
+
+    const categoriesByItem = new Map();
+    for (const cat of allCategories) {
+      const list = categoriesByItem.get(cat.order_item_id) || [];
+      list.push(cat);
+      categoriesByItem.set(cat.order_item_id, list);
+    }
+
+    const addOnsByCategory = new Map();
+    for (const addon of allAddOnItems) {
+      const list = addOnsByCategory.get(addon.category_id) || [];
+      list.push(addon);
+      addOnsByCategory.set(addon.category_id, list);
+    }
+
+    const uniqueUserIds = [
+      ...new Set(sellerOrders.map((o) => o.user_id).filter(Boolean)),
+    ];
+    const usersById = new Map();
+    await Promise.all(
+      uniqueUserIds.map(async (uid) => {
         try {
-          // Get order items
-          let items = await getOrderItemsByOrderIdService(order.order_id);
-          if (!items || items.length === 0) {
-            logger.warn(`No items found for order ${order.order_id}`);
-            return {
-              ...order,
-              error: "No items found for this order",
-            };
+          const resUser = await axios.get(`${USER_SERVICE_URL}/user/${uid}`, {
+            headers: {
+              Authorization: token,
+              "Content-Type": "application/json",
+            },
+            timeout: INTERNAL_HTTP_TIMEOUT_MS,
+          });
+          if (resUser.data?.user) {
+            usersById.set(uid, resUser.data.user);
           }
-
-          // Process addons for each order item
-          let totalAddonPrice = 0;
-          let allAddons = []; // Array to store all addon details
-
-          if (items && items.length > 0) {
-            for (const item of items) {
-              logger.info(`Processing addons for item: ${item.order_item_id}`);
-
-              const orderItemAddsOnCategory =
-                await getOrderAddsOnCategoryService(item.order_item_id);
-              logger.info(
-                `Addon categories found: ${
-                  orderItemAddsOnCategory?.length || 0
-                }`
-              );
-
-              // Initialize addons array for this item
-              item.addons = [];
-
-              if (
-                orderItemAddsOnCategory &&
-                orderItemAddsOnCategory.length > 0
-              ) {
-                for (const category of orderItemAddsOnCategory) {
-                  const addOnItems = await getOrderAddsOnItemService(
-                    category.category_id
-                  );
-                  logger.info(
-                    `Addon items in category ${category.category_id}: ${
-                      addOnItems?.length || 0
-                    }`
-                  );
-
-                  if (addOnItems && addOnItems.length > 0) {
-                    const categoryAddons = addOnItems.map((addon) => {
-                      const price = parseFloat(addon.adds_on_price) || 0;
-                      const quantity = addon.quantity || 1;
-                      const itemTotal = price * quantity;
-
-                      logger.info(
-                        `Addon item: ${addon.adds_on_name}, Price: ${price}, Qty: ${quantity}, Total: ${itemTotal}`
-                      );
-
-                      const addonDetail = {
-                        addon_id: addon.adds_on_id,
-                        addon_name: addon.adds_on_name,
-                        addon_price: price,
-                        quantity: quantity,
-                        total_price: itemTotal,
-                        category_id: category.category_id,
-                        category_name: category.category_name,
-                        order_item_id: item.order_item_id,
-                      };
-
-                      totalAddonPrice += itemTotal;
-                      return addonDetail;
-                    });
-
-                    // Add category addons to item
-                    item.addons.push({
-                      category_id: category.category_id,
-                      category_name: category.category_name,
-                      addons: categoryAddons,
-                    });
-
-                    // Add to global addons array
-                    allAddons.push(...categoryAddons);
-
-                    const categoryAddonPrice = categoryAddons.reduce(
-                      (sum, addon) => sum + addon.total_price,
-                      0
-                    );
-                    logger.info(
-                      `Category ${category.category_name} addon total: ${categoryAddonPrice}`
-                    );
-                  }
-                }
-              }
-            }
-          }
-
-          logger.info(
-            `Final total addon price for order ${order.order_id}: ${totalAddonPrice}`
-          );
-
-          const user = await axios.get(
-            `${GLOBAL_SERVICE_URL}/user/user/${order.user_id}`,
-            {
-              headers: {
-                Authorization: token,
-                "Content-Type": "application/json",
-              },
-            }
-          );
-
-          return {
-            ...order,
-            user: user.data.user,
-            items: items,
-            addon_price: totalAddonPrice,
-            total_addons: allAddons.length,
-            addon_summary: allAddons,
-          };
         } catch (err) {
-          logger.error(
-            `Error processing order ${order.order_id}:`,
-            err.message
-          );
-          return {
-            ...order,
-            error: "Failed to fetch complete order details",
-          };
+          logger.warn(`Failed to fetch user ${uid}: ${err.message}`);
         }
       })
     );
+
+    const ordersWithDetails = sellerOrders.map((order) => {
+      const items = (itemsByOrder.get(order.order_id) || []).map((item) => ({
+        ...item,
+      }));
+      if (items.length === 0) {
+        return { ...order, error: "No items found for this order" };
+      }
+
+      let totalAddonPrice = 0;
+      const allAddons = [];
+
+      for (const item of items) {
+        const cats = categoriesByItem.get(item.order_item_id) || [];
+        item.addons = [];
+
+        for (const category of cats) {
+          const addOnItems = addOnsByCategory.get(category.category_id) || [];
+          if (addOnItems.length === 0) continue;
+
+          const categoryAddons = addOnItems.map((addon) => {
+            const price = parseFloat(addon.adds_on_price) || 0;
+            const quantity = addon.quantity || 1;
+            const itemTotal = price * quantity;
+            totalAddonPrice += itemTotal;
+            return {
+              addon_id: addon.adds_on_id,
+              addon_name: addon.adds_on_name,
+              addon_price: price,
+              quantity,
+              total_price: itemTotal,
+              category_id: category.category_id,
+              category_name: category.category_name,
+              order_item_id: item.order_item_id,
+            };
+          });
+
+          item.addons.push({
+            category_id: category.category_id,
+            category_name: category.category_name,
+            addons: categoryAddons,
+          });
+          allAddons.push(...categoryAddons);
+        }
+      }
+
+      return {
+        ...order,
+        user: usersById.get(order.user_id) ?? null,
+        items,
+        addon_price: totalAddonPrice,
+        total_addons: allAddons.length,
+        addon_summary: allAddons,
+      };
+    });
 
     logger.info("Orders with addons fetched successfully");
     return responseSuccess(
@@ -2423,7 +2408,6 @@ export const getCartItemsController = async (req, res) => {
     }, {});
 
     const finalCartItems = Object.values(groupedCartItems);
-    console.log("Final cart items after grouping:", finalCartItems);
 
     logger.info("Cart items fetched successfully");
 
@@ -2894,7 +2878,31 @@ export const getSellerSummaryController = async (req, res) => {
       ordersSummary
     );
   } catch (error) {
-    logger.error("Error fetching seller summary:", err);
+    logger.error("Error fetching seller summary:", error);
     return responseError(res, 500, "Internal server error");
+  }
+};
+
+export const getHealthController = async (_req, res) => {
+  try {
+    const jobCountsRows = await getOrderJobCountsByStatusService();
+    const orderJobs = {};
+    for (const row of jobCountsRows) {
+      orderJobs[row.status] = row.count;
+    }
+
+    return res.status(200).json({
+      status: "OK",
+      timestamp: new Date().toISOString(),
+      dbPool: {
+        totalCount: pool.totalCount ?? 0,
+        idleCount: pool.idleCount ?? 0,
+        waitingCount: pool.waitingCount ?? 0,
+      },
+      orderJobs,
+    });
+  } catch (error) {
+    logger.error("Health check error:", error);
+    return res.status(500).json({ status: "ERROR", error: error.message });
   }
 };
