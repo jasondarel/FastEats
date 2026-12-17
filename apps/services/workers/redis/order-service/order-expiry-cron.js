@@ -5,9 +5,21 @@ import pool from "../../config/dbInit.js";
 import logger from "../../config/loggerInit.js";
 import { cancelExpiredOrder } from "./orderExpiry.js";
 
+const BATCH_SIZE = process.env.EXPIRY_CRON_BATCH_SIZE
+  ? Number(process.env.EXPIRY_CRON_BATCH_SIZE)
+  : 100;
+
+let isRunning = false;
+
 const setupOrderExpiryCron = () => {
   // Run every minute to check for expired orders
   cron.schedule("* * * * *", async () => {
+    if (isRunning) {
+      logger.warn("⏳ Order expiry cron skipped: previous run still in progress");
+      return;
+    }
+
+    isRunning = true;
     try {
       logger.info("🔄 Running order expiry check...");
 
@@ -16,9 +28,11 @@ const setupOrderExpiryCron = () => {
                 FROM orders
                 WHERE status IN ('Waiting', 'Pending')
                 AND created_at < NOW() - INTERVAL '30 minutes'
+                ORDER BY created_at ASC
+                LIMIT $1
             `;
 
-      const result = await pool.query(query);
+      const result = await pool.query(query, [BATCH_SIZE]);
 
       if (result.rowCount === 0) {
         logger.info("✅ No expired pending orders found");
@@ -50,6 +64,8 @@ const setupOrderExpiryCron = () => {
       logger.info(`✅ Cancelled ${cancelledCount} expired order(s)`);
     } catch (error) {
       logger.error("❌ Error in order expiry cron job:", error);
+    } finally {
+      isRunning = false;
     }
   });
 

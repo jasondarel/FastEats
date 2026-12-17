@@ -12,10 +12,10 @@ import {
 
 const POLL_INTERVAL_MS = process.env.OUTBOX_POLL_INTERVAL_MS
   ? Number(process.env.OUTBOX_POLL_INTERVAL_MS)
-  : 5000;
+  : 500;
 const BATCH_SIZE = process.env.OUTBOX_BATCH_SIZE
   ? Number(process.env.OUTBOX_BATCH_SIZE)
-  : 20;
+  : 100;
 const MAX_ATTEMPTS = process.env.OUTBOX_MAX_ATTEMPTS
   ? Number(process.env.OUTBOX_MAX_ATTEMPTS)
   : 3;
@@ -52,37 +52,67 @@ const markFailedAttempt = async (client, job, error) => {
   );
 };
 
-const publishJob = async (client, channel, job) => {
+const publishBatch = async (client, channel, jobs) => {
+  const publishedJobs = [];
+
+  for (const job of jobs) {
+    try {
+      const isNotification = isNotificationRoutingKey(job.routing_key);
+      const exchange = isNotification ? NOTIFICATION_EXCHANGE : ORDER_EXCHANGE;
+      const message = isNotification
+        ? JSON.stringify(job.payload ?? {})
+        : JSON.stringify(buildEnvelope(job));
+
+      channel.publish(exchange, job.routing_key, Buffer.from(message), {
+        persistent: true,
+        contentType: "application/json",
+        messageId: job.event_id,
+      });
+
+      publishedJobs.push(job);
+    } catch (error) {
+      logger.error(`❌ Failed to enqueue job ${job.id} to RabbitMQ:`, error);
+      await markFailedAttempt(client, job, error);
+    }
+  }
+
+  if (publishedJobs.length === 0) return 0;
+
   try {
-    const isNotification = isNotificationRoutingKey(job.routing_key);
-    const exchange = isNotification ? NOTIFICATION_EXCHANGE : ORDER_EXCHANGE;
-    const message = isNotification
-      ? JSON.stringify(job.payload ?? {})
-      : JSON.stringify(buildEnvelope(job));
-
-    channel.publish(exchange, job.routing_key, Buffer.from(message), {
-      persistent: true,
-      contentType: "application/json",
-      messageId: job.event_id,
-    });
-
     await channel.waitForConfirms();
 
-    await client.query(
-      `UPDATE order_jobs
-       SET status = 'published', updated_at = NOW()
-       WHERE id = $1`,
-      [job.id]
-    );
+    if (publishedJobs.length === 1) {
+      await client.query(
+        `UPDATE order_jobs
+         SET status = 'published', updated_at = NOW()
+         WHERE id = $1`,
+        [publishedJobs[0].id]
+      );
+    } else {
+      await client.query(
+        `UPDATE order_jobs
+         SET status = 'published', updated_at = NOW()
+         WHERE id = ANY($1::int[])`,
+        [publishedJobs.map((job) => job.id)]
+      );
+    }
 
-    logger.info(
-      `📤 Published job ${job.id} (${job.routing_key}) to ${exchange}`
-    );
-    return true;
+    for (const job of publishedJobs) {
+      const exchange = isNotificationRoutingKey(job.routing_key)
+        ? NOTIFICATION_EXCHANGE
+        : ORDER_EXCHANGE;
+      logger.info(
+        `📤 Published job ${job.id} (${job.routing_key}) to ${exchange}`
+      );
+    }
+
+    return publishedJobs.length;
   } catch (error) {
-    logger.error(`❌ Failed to publish job ${job.id}:`, error);
-    await markFailedAttempt(client, job, error);
-    return false;
+    logger.error("❌ RabbitMQ batch confirm failed:", error);
+    for (const job of publishedJobs) {
+      await markFailedAttempt(client, job, error);
+    }
+    return 0;
   }
 };
 
@@ -110,10 +140,7 @@ export const publishPendingJobs = async () => {
       [ROUTING_KEY_VALUES, BATCH_SIZE]
     );
 
-    for (const job of jobs) {
-      const published = await publishJob(client, channel, job);
-      if (published) publishedCount++;
-    }
+    publishedCount = await publishBatch(client, channel, jobs);
 
     await client.query("COMMIT");
 

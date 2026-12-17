@@ -1,18 +1,30 @@
+import http from "http";
+import https from "https";
 import axios from "axios";
 
-const fetchWithLogging = async(url, token, warnMsg) => {
-    try {
-        const response = await axios.get(url, {
-        headers: {
-            Authorization: token, 
-            "Content-Type": "application/json",
-        },
-        });
-        return response.data;
-    } catch (error) {
-        return null;
-    }
-}
+const INTERNAL_HTTP_TIMEOUT_MS = Number(
+  process.env.INTERNAL_HTTP_TIMEOUT_MS || 5000
+);
+
+const internalHttpClient = axios.create({
+  timeout: INTERNAL_HTTP_TIMEOUT_MS,
+  httpAgent: new http.Agent({ keepAlive: true }),
+  httpsAgent: new https.Agent({ keepAlive: true }),
+});
+
+const fetchWithLogging = async (url, token, warnMsg) => {
+  try {
+    const response = await internalHttpClient.get(url, {
+      headers: {
+        Authorization: token,
+        "Content-Type": "application/json",
+      },
+    });
+    return response.data;
+  } catch (error) {
+    return null;
+  }
+};
 
 export const getUserInformation = async (url, userId, token, message=`User with ID ${userId} not found`) => {
     const userData = await fetchWithLogging(

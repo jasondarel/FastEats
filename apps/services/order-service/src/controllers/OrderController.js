@@ -29,6 +29,10 @@ import {
   createOrderItemService,
   getAllOrdersWithItemsService,
   getOrderItemsByOrderIdService,
+  getOrderItemsByOrderIdsService,
+  getOrderAddsOnCategoriesByItemIdsService,
+  getOrderAddsOnItemsByCategoryIdsService,
+  getOrderJobCountsByStatusService,
   getAllOrderWithItemsByOrderIdService,
   createPaymentCreateOrderJobService,
   createPaymentSettledOrderJobService,
@@ -65,6 +69,15 @@ import {
 import { getRedisClient } from "../config/redisInit.js";
 
 const GLOBAL_SERVICE_URL = process.env.GLOBAL_SERVICE_URL;
+const RESTAURANT_SERVICE_URL =
+  process.env.RESTAURANT_SERVICE_URL ||
+  (GLOBAL_SERVICE_URL ? `${GLOBAL_SERVICE_URL}/restaurant` : "http://localhost:5003");
+const USER_SERVICE_URL =
+  process.env.USER_SERVICE_URL ||
+  (GLOBAL_SERVICE_URL ? `${GLOBAL_SERVICE_URL}/user` : "http://localhost:5002");
+const INTERNAL_HTTP_TIMEOUT_MS = Number(
+  process.env.INTERNAL_HTTP_TIMEOUT_MS || 5000
+);
 const CLIENT_URL = process.env.CLIENT_URL;
 const internalAPIKey = process.env.INTERNAL_API_KEY;
 
@@ -203,14 +216,12 @@ const respondWithExistingOrder = (res, existingOrder) =>
 
 export const createOrderController = async (req, res) => {
   logger.info("CREATE ORDER CONTROLLER");
-  const client = await pool.connect();
   try {
     const userId = req.user?.userId;
     const authHeader = req.headers.authorization;
 
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
       logger.warn("Unauthorized access attempt", { userId });
-      client.release();
       return responseError(res, 401, "Unauthorized: Missing or invalid token");
     }
 
@@ -226,18 +237,25 @@ export const createOrderController = async (req, res) => {
         logger.info(
           `♻️ Returning existing order ${existingOrder.order_id} for Idempotency-Key`
         );
-        client.release();
         return respondWithExistingOrder(res, existingOrder);
       }
     }
 
     const orderReq = req.body;
-    const addsOnData = JSON.parse(orderReq.addsOnData || "[]");
+    let addsOnData;
+    try {
+      addsOnData =
+        typeof orderReq.addsOnData === "string"
+          ? JSON.parse(orderReq.addsOnData || "[]")
+          : orderReq.addsOnData ?? [];
+    } catch {
+      logger.warn("Invalid addsOnData JSON", { userId });
+      return responseError(res, 400, "Invalid addsOnData format");
+    }
     orderReq.orderType = "CHECKOUT";
 
     if (!orderReq.menuId || !orderReq.quantity) {
       logger.warn("Order creation failed: Missing required fields", { userId });
-      client.release();
       return responseError(res, 400, "Missing required fields");
     }
 
@@ -246,7 +264,6 @@ export const createOrderController = async (req, res) => {
         menuId: orderReq.menuId,
         userId,
       });
-      client.release();
       return responseError(res, 400, "Invalid menuId");
     }
 
@@ -258,12 +275,13 @@ export const createOrderController = async (req, res) => {
     try {
       logger.info("Fetching menu data", { menuId: orderReq.menuId });
       menuResponse = await axios.get(
-        `${GLOBAL_SERVICE_URL}/restaurant/menu-by-Id/${orderReq.menuId}`,
+        `${RESTAURANT_SERVICE_URL}/menu-by-Id/${orderReq.menuId}`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
+          timeout: INTERNAL_HTTP_TIMEOUT_MS,
         }
       );
     } catch (error) {
@@ -271,7 +289,6 @@ export const createOrderController = async (req, res) => {
         menuId: orderReq.menuId,
         error: error.message,
       });
-      client.release();
       return responseError(res, 500, "Failed to fetch menu data");
     }
 
@@ -281,17 +298,17 @@ export const createOrderController = async (req, res) => {
       logger.info("Fetching restaurant data", { restaurantId });
 
       restaurantResponse = await axios.get(
-        `${GLOBAL_SERVICE_URL}/restaurant/restaurant/${restaurantId}`,
+        `${RESTAURANT_SERVICE_URL}/restaurant/${restaurantId}`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
+          timeout: INTERNAL_HTTP_TIMEOUT_MS,
         }
       );
     } catch (error) {
       logger.error("Failed to fetch restaurant data", { error: error.message });
-      client.release();
       return responseError(res, 500, "Failed to fetch restaurant data");
     }
 
@@ -302,7 +319,6 @@ export const createOrderController = async (req, res) => {
         userId,
         restaurantId: orderReq.restaurantId,
       });
-      client.release();
       return responseError(
         res,
         403,
@@ -359,6 +375,8 @@ export const createOrderController = async (req, res) => {
       orderReq.itemPrice ?? orderReq.item_price ?? fallbackItemPrice
     );
 
+    // Acquire a DB connection only for the short write transaction.
+    const client = await pool.connect();
     try {
       await client.query("BEGIN");
 
@@ -371,7 +389,6 @@ export const createOrderController = async (req, res) => {
       if (!order) {
         logger.error("Failed to create order", { userId });
         await client.query("ROLLBACK");
-        client.release();
         return responseError(res, 500, "Failed to create order");
       }
       logger.info("Creating order item", {
@@ -392,7 +409,6 @@ export const createOrderController = async (req, res) => {
           menuId: orderReq.menuId,
         });
         await client.query("ROLLBACK");
-        client.release();
         return responseError(res, 500, "Failed to create order item");
       }
 
@@ -480,7 +496,6 @@ export const createOrderController = async (req, res) => {
         } catch (addOnError) {
           logger.error("Error creating add-ons", { error: addOnError.message });
           await client.query("ROLLBACK");
-          client.release();
           return responseError(
             res,
             500,
@@ -509,7 +524,6 @@ export const createOrderController = async (req, res) => {
         paymentJobId: paymentJob?.id ?? null,
       });
 
-      client.release();
       await armOrderExpiry(order.order_id);
       return responseSuccess(
         res,
@@ -524,8 +538,7 @@ export const createOrderController = async (req, res) => {
         }
       );
     } catch (error) {
-      await client.query("ROLLBACK");
-      client.release();
+      await client.query("ROLLBACK").catch(() => {});
 
       if (error.code === "23505" && idempotencyKey) {
         const existingOrder = await getOrderByIdempotencyKeyService(
@@ -544,6 +557,8 @@ export const createOrderController = async (req, res) => {
         error: error.message,
       });
       return responseError(res, 500, "Database error while creating order");
+    } finally {
+      client.release();
     }
   } catch (error) {
     logger.error("Internal server error", { error: error.message });
@@ -621,9 +636,10 @@ export const getOrdersController = async (req, res) => {
 
 export const getAllOrdersWithItemsController = async (req, res) => {
   logger.info("GET ALL ORDERS WITH ITEMS CONTROLLER");
-  const { userId, role } = req.user;
+  const { userId } = req.user;
+  const { limit, offset } = req.query;
   try {
-    const orders = await getAllOrdersWithItemsService({ userId });
+    const orders = await getAllOrdersWithItemsService({ userId, limit, offset });
     return responseSuccess(
       res,
       200,
@@ -1366,96 +1382,10 @@ export const completeOrderController = async (req, res) => {
     logger.info(`Queueing completion for order ${order_id}...`);
     const completedAt = new Date();
 
-    const restaurantResponse = await getRestaurantInformation(
-      GLOBAL_SERVICE_URL,
-      order.restaurant_id,
-      internalAPIKey,
-      `Restaurant with ID ${order.restaurant_id} not found`
-    );
-
-    if (!restaurantResponse?.restaurant) {
-      logger.warn(`Restaurant with ID ${order.restaurant_id} not found`);
-      return responseError(res, 500, "Restaurant information not available");
-    }
-    const restaurant = restaurantResponse.restaurant;
-
-    const [ownerResult, customerResult] = await Promise.all([
-      getUserInformation(
-        GLOBAL_SERVICE_URL,
-        restaurant.owner_id,
-        internalAPIKey,
-        `Owner with ID ${restaurant.owner_id} not found`
-      ),
-      getUserInformation(
-        GLOBAL_SERVICE_URL,
-        order.user_id,
-        internalAPIKey,
-        `Customer with ID ${order.user_id} not found`
-      ),
-    ]);
-
-    if (!ownerResult?.user) {
-      logger.warn(`Owner not found for user ${restaurant.owner_id}`);
-      return responseError(res, 500, "Owner information not available");
-    }
-
-    if (!customerResult?.user) {
-      logger.warn(`Customer not found for user ${order.user_id}`);
-      return responseError(res, 500, "Customer information not available");
-    }
-
-    const itemsWithMenuDetails = await Promise.all(
-      order.items.map(async (item) => {
-        try {
-          const menuResponse = await getMenuInformation(
-            GLOBAL_SERVICE_URL,
-            item.menu_id,
-            internalAPIKey,
-            `Menu with ID ${item.menu_id} not found`
-          );
-
-          const menu = menuResponse.menu;
-          return {
-            ...item,
-            menu_name: menu?.name || menu?.menu_name || `Menu #${item.menu_id}`,
-            menu_description: menu?.menu_description || "",
-            menu_price: menu?.menu_price || 0,
-            menu_image: menu?.image || menu?.menu_image || "",
-            menu_category: menu?.category || "",
-          };
-        } catch (error) {
-          logger.error(
-            `Failed to fetch menu details for menu_id ${item.menu_id}:`,
-            error.message
-          );
-          return {
-            ...item,
-            menu_name: `Menu #${item.menu_id}`,
-            menu_description: "Menu details unavailable",
-            menu_price: 0,
-            menu_image: "",
-            menu_category: "Unknown",
-          };
-        }
-      })
-    );
-
-    const orderDetails = {
-      order_id: order.order_id,
-      restaurant_name: restaurant.restaurant_name,
-      customer_name: customerResult.user.name,
-      owner_name: ownerResult.user.name,
-      owner_email: ownerResult.user.email,
-      customer_email: customerResult.user.email,
-      total_price: order.total_price,
-      completed_at: completedAt,
-      order: { ...order, status: "Completed", items: itemsWithMenuDetails },
-    };
-
     const completedJob = await createOrderCompletedJobService(
       pool,
       Number(order.order_id),
-      { completed_at: completedAt, order_details: orderDetails }
+      { completed_at: completedAt, order }
     );
 
     if (!completedJob) {
@@ -1755,11 +1685,6 @@ export const payOrderController = async (req, res) => {
       }
 
       try {
-        const orderDetailData = await getOrderDetailsInformation(
-          resolvedOrderId,
-          internalAPIKey
-        );
-
         const vaNumber = req.body.va_numbers?.[0]?.va_number ?? null;
         const bank = req.body.va_numbers?.[0]?.bank ?? req.body.bank ?? null;
 
@@ -1787,7 +1712,6 @@ export const payOrderController = async (req, res) => {
               transaction_net: transactionNet,
               tax,
             },
-            order_details: orderDetailData,
           }
         );
 
@@ -2061,134 +1985,111 @@ export const getOrdersByRestaurantIdController = async (req, res) => {
       return responseError(res, 404, "No orders found for this seller");
     }
 
-    const ordersWithDetails = await Promise.all(
-      sellerOrders.map(async (order) => {
+    const orderIds = sellerOrders.map((o) => o.order_id);
+    const allItems = await getOrderItemsByOrderIdsService(orderIds);
+    const itemIds = allItems.map((i) => i.order_item_id);
+    const allCategories = await getOrderAddsOnCategoriesByItemIdsService(itemIds);
+    const categoryIds = allCategories.map((c) => c.category_id);
+    const allAddOnItems = await getOrderAddsOnItemsByCategoryIdsService(categoryIds);
+
+    const itemsByOrder = new Map();
+    for (const item of allItems) {
+      const list = itemsByOrder.get(item.order_id) || [];
+      list.push(item);
+      itemsByOrder.set(item.order_id, list);
+    }
+
+    const categoriesByItem = new Map();
+    for (const cat of allCategories) {
+      const list = categoriesByItem.get(cat.order_item_id) || [];
+      list.push(cat);
+      categoriesByItem.set(cat.order_item_id, list);
+    }
+
+    const addOnsByCategory = new Map();
+    for (const addon of allAddOnItems) {
+      const list = addOnsByCategory.get(addon.category_id) || [];
+      list.push(addon);
+      addOnsByCategory.set(addon.category_id, list);
+    }
+
+    const uniqueUserIds = [
+      ...new Set(sellerOrders.map((o) => o.user_id).filter(Boolean)),
+    ];
+    const usersById = new Map();
+    await Promise.all(
+      uniqueUserIds.map(async (uid) => {
         try {
-          // Get order items
-          let items = await getOrderItemsByOrderIdService(order.order_id);
-          if (!items || items.length === 0) {
-            logger.warn(`No items found for order ${order.order_id}`);
-            return {
-              ...order,
-              error: "No items found for this order",
-            };
+          const resUser = await axios.get(`${USER_SERVICE_URL}/user/${uid}`, {
+            headers: {
+              Authorization: token,
+              "Content-Type": "application/json",
+            },
+            timeout: INTERNAL_HTTP_TIMEOUT_MS,
+          });
+          if (resUser.data?.user) {
+            usersById.set(uid, resUser.data.user);
           }
-
-          // Process addons for each order item
-          let totalAddonPrice = 0;
-          let allAddons = []; // Array to store all addon details
-
-          if (items && items.length > 0) {
-            for (const item of items) {
-              logger.info(`Processing addons for item: ${item.order_item_id}`);
-
-              const orderItemAddsOnCategory =
-                await getOrderAddsOnCategoryService(item.order_item_id);
-              logger.info(
-                `Addon categories found: ${
-                  orderItemAddsOnCategory?.length || 0
-                }`
-              );
-
-              // Initialize addons array for this item
-              item.addons = [];
-
-              if (
-                orderItemAddsOnCategory &&
-                orderItemAddsOnCategory.length > 0
-              ) {
-                for (const category of orderItemAddsOnCategory) {
-                  const addOnItems = await getOrderAddsOnItemService(
-                    category.category_id
-                  );
-                  logger.info(
-                    `Addon items in category ${category.category_id}: ${
-                      addOnItems?.length || 0
-                    }`
-                  );
-
-                  if (addOnItems && addOnItems.length > 0) {
-                    const categoryAddons = addOnItems.map((addon) => {
-                      const price = parseFloat(addon.adds_on_price) || 0;
-                      const quantity = addon.quantity || 1;
-                      const itemTotal = price * quantity;
-
-                      logger.info(
-                        `Addon item: ${addon.adds_on_name}, Price: ${price}, Qty: ${quantity}, Total: ${itemTotal}`
-                      );
-
-                      const addonDetail = {
-                        addon_id: addon.adds_on_id,
-                        addon_name: addon.adds_on_name,
-                        addon_price: price,
-                        quantity: quantity,
-                        total_price: itemTotal,
-                        category_id: category.category_id,
-                        category_name: category.category_name,
-                        order_item_id: item.order_item_id,
-                      };
-
-                      totalAddonPrice += itemTotal;
-                      return addonDetail;
-                    });
-
-                    // Add category addons to item
-                    item.addons.push({
-                      category_id: category.category_id,
-                      category_name: category.category_name,
-                      addons: categoryAddons,
-                    });
-
-                    // Add to global addons array
-                    allAddons.push(...categoryAddons);
-
-                    const categoryAddonPrice = categoryAddons.reduce(
-                      (sum, addon) => sum + addon.total_price,
-                      0
-                    );
-                    logger.info(
-                      `Category ${category.category_name} addon total: ${categoryAddonPrice}`
-                    );
-                  }
-                }
-              }
-            }
-          }
-
-          logger.info(
-            `Final total addon price for order ${order.order_id}: ${totalAddonPrice}`
-          );
-
-          const user = await axios.get(
-            `${GLOBAL_SERVICE_URL}/user/user/${order.user_id}`,
-            {
-              headers: {
-                Authorization: token,
-                "Content-Type": "application/json",
-              },
-            }
-          );
-
-          return {
-            ...order,
-            user: user.data.user,
-            items: items,
-            addon_price: totalAddonPrice,
-            total_addons: allAddons.length,
-            addon_summary: allAddons,
-          };
         } catch (err) {
-          logger.error(
-            `Error processing order ${order.order_id}:`,
-            err.message
-          );
-          return {
-            ...order,
-            error: "Failed to fetch complete order details",
-          };
+          logger.warn(`Failed to fetch user ${uid}: ${err.message}`);
         }
       })
     );
+
+    const ordersWithDetails = sellerOrders.map((order) => {
+      const items = (itemsByOrder.get(order.order_id) || []).map((item) => ({
+        ...item,
+      }));
+      if (items.length === 0) {
+        return { ...order, error: "No items found for this order" };
+      }
+
+      let totalAddonPrice = 0;
+      const allAddons = [];
+
+      for (const item of items) {
+        const cats = categoriesByItem.get(item.order_item_id) || [];
+        item.addons = [];
+
+        for (const category of cats) {
+          const addOnItems = addOnsByCategory.get(category.category_id) || [];
+          if (addOnItems.length === 0) continue;
+
+          const categoryAddons = addOnItems.map((addon) => {
+            const price = parseFloat(addon.adds_on_price) || 0;
+            const quantity = addon.quantity || 1;
+            const itemTotal = price * quantity;
+            totalAddonPrice += itemTotal;
+            return {
+              addon_id: addon.adds_on_id,
+              addon_name: addon.adds_on_name,
+              addon_price: price,
+              quantity,
+              total_price: itemTotal,
+              category_id: category.category_id,
+              category_name: category.category_name,
+              order_item_id: item.order_item_id,
+            };
+          });
+
+          item.addons.push({
+            category_id: category.category_id,
+            category_name: category.category_name,
+            addons: categoryAddons,
+          });
+          allAddons.push(...categoryAddons);
+        }
+      }
+
+      return {
+        ...order,
+        user: usersById.get(order.user_id) ?? null,
+        items,
+        addon_price: totalAddonPrice,
+        total_addons: allAddons.length,
+        addon_summary: allAddons,
+      };
+    });
 
     logger.info("Orders with addons fetched successfully");
     return responseSuccess(
@@ -2537,7 +2438,6 @@ export const getCartItemsController = async (req, res) => {
     }, {});
 
     const finalCartItems = Object.values(groupedCartItems);
-    console.log("Final cart items after grouping:", finalCartItems);
 
     logger.info("Cart items fetched successfully");
 
@@ -2700,12 +2600,13 @@ export const checkoutCartController = async (req, res) => {
 
           logger.info("Fetching menu data", { menuId });
           const menuRes = await axios.get(
-            `${GLOBAL_SERVICE_URL}/restaurant/menu-by-Id/${menuId}`,
+            `${RESTAURANT_SERVICE_URL}/menu-by-Id/${menuId}`,
             {
               headers: {
                 Authorization: `Bearer ${token}`,
                 "Content-Type": "application/json",
               },
+              timeout: INTERNAL_HTTP_TIMEOUT_MS,
             }
           );
 
@@ -2721,12 +2622,13 @@ export const checkoutCartController = async (req, res) => {
             logger.info("Fetching restaurant data", { restaurantId });
 
             const restaurantRes = await axios.get(
-              `${GLOBAL_SERVICE_URL}/restaurant/restaurant/${restaurantId}`,
+              `${RESTAURANT_SERVICE_URL}/restaurant/${restaurantId}`,
               {
                 headers: {
                   Authorization: `Bearer ${token}`,
                   "Content-Type": "application/json",
                 },
+                timeout: INTERNAL_HTTP_TIMEOUT_MS,
               }
             );
 
@@ -2885,12 +2787,10 @@ export const checkoutCartController = async (req, res) => {
       }
 
       logger.info("Resetting cart");
-      await deleteUserCartService(userId);
+      await deleteUserCartService(userId, client);
       await client.query("COMMIT");
-      client.release();
     } catch (err) {
-      await client.query("ROLLBACK");
-      client.release();
+      await client.query("ROLLBACK").catch(() => {});
 
       if (err.code === "23505" && idempotencyKey) {
         const existingOrder = await getOrderByIdempotencyKeyService(
@@ -2911,6 +2811,8 @@ export const checkoutCartController = async (req, res) => {
         orderId: order?.order_id,
       });
       throw err;
+    } finally {
+      client.release();
     }
 
     await armOrderExpiry(order.order_id);
@@ -3006,8 +2908,32 @@ export const getSellerSummaryController = async (req, res) => {
       ordersSummary
     );
   } catch (error) {
-    logger.error("Error fetching seller summary:", err);
+    logger.error("Error fetching seller summary:", error);
     return responseError(res, 500, "Internal server error");
+  }
+};
+
+export const getHealthController = async (_req, res) => {
+  try {
+    const jobCountsRows = await getOrderJobCountsByStatusService();
+    const orderJobs = {};
+    for (const row of jobCountsRows) {
+      orderJobs[row.status] = row.count;
+    }
+
+    return res.status(200).json({
+      status: "OK",
+      timestamp: new Date().toISOString(),
+      dbPool: {
+        totalCount: pool.totalCount ?? 0,
+        idleCount: pool.idleCount ?? 0,
+        waitingCount: pool.waitingCount ?? 0,
+      },
+      orderJobs,
+    });
+  } catch (error) {
+    logger.error("Health check error:", error);
+    return res.status(500).json({ status: "ERROR", error: error.message });
   }
 };
 

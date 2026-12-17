@@ -10,7 +10,6 @@ import {
 } from "../config/rabbitMQInit.js";
 
 export const createOrderService = async (paramPool=pool, order) => {
-  console.log("Creating order with data:", order);
   const result = await paramPool.query(
     "INSERT INTO orders (user_id, restaurant_id, item_quantity, order_type, restaurant_name, restaurant_province, restaurant_city, restaurant_district, restaurant_village, restaurant_address, seller_id, restaurant_image, idempotency_key) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *",
     [
@@ -482,8 +481,8 @@ export const deleteCartExceptionService = async (userId, restaurantId) => {
   return result.rows[0];
 };
 
-export const deleteUserCartService = async (userId) => {
-  const result = await pool.query(
+export const deleteUserCartService = async (userId, paramPool = pool) => {
+  const result = await paramPool.query(
     `DELETE FROM carts WHERE user_id = $1 RETURNING *`,
     [userId]
   );
@@ -495,6 +494,42 @@ export const getOrderItemsByOrderIdService = async (orderId) => {
     `SELECT * FROM order_items oi
     WHERE oi.order_id = $1`,
     [orderId]
+  );
+  return result.rows;
+};
+
+export const getOrderItemsByOrderIdsService = async (orderIds) => {
+  if (!Array.isArray(orderIds) || orderIds.length === 0) return [];
+  const result = await pool.query(
+    `SELECT * FROM order_items WHERE order_id = ANY($1::int[])`,
+    [orderIds]
+  );
+  return result.rows;
+};
+
+export const getOrderAddsOnCategoriesByItemIdsService = async (orderItemIds) => {
+  if (!Array.isArray(orderItemIds) || orderItemIds.length === 0) return [];
+  const result = await pool.query(
+    `SELECT * FROM order_items_adds_on_category WHERE order_item_id = ANY($1::int[])`,
+    [orderItemIds]
+  );
+  return result.rows;
+};
+
+export const getOrderAddsOnItemsByCategoryIdsService = async (categoryIds) => {
+  if (!Array.isArray(categoryIds) || categoryIds.length === 0) return [];
+  const result = await pool.query(
+    `SELECT * FROM order_items_adds_on_item WHERE category_id = ANY($1::int[])`,
+    [categoryIds]
+  );
+  return result.rows;
+};
+
+export const getOrderJobCountsByStatusService = async () => {
+  const result = await pool.query(
+    `SELECT status, COUNT(*)::int AS count
+     FROM order_jobs
+     GROUP BY status`
   );
   return result.rows;
 };
@@ -517,7 +552,14 @@ export const getOrdersBySellerIdService = async (sellerId, status) => {
   return result.rows;
 }
 
-export const getAllOrdersWithItemsService = async ({userId}) => {
+export const getAllOrdersWithItemsService = async ({
+  userId,
+  limit = 50,
+  offset = 0,
+}) => {
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
+  const safeOffset = Math.max(Number(offset) || 0, 0);
+
   const result = await pool.query(
     `SELECT 
     o.order_id,
@@ -541,8 +583,10 @@ FROM orders o
 LEFT JOIN order_items oi ON o.order_id = oi.order_id
 WHERE o.user_id = $1
 GROUP BY o.order_id
-ORDER BY o.created_at DESC;
-`, [userId]
+ORDER BY o.created_at DESC
+LIMIT $2 OFFSET $3;
+`,
+    [userId, safeLimit, safeOffset]
   );
   return result.rows;
 };

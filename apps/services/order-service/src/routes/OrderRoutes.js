@@ -27,12 +27,15 @@ import {
   updateCartItemQuantityController,
   getTTLOrderController,
   getSellerSummaryController,
+  getHealthController,
   getInternalSellerOrderStatsController,
   getInternalSellerOrdersController,
 } from "../controllers/OrderController.js";
 import authMiddleware from "../middleware/authMiddleware.js";
 
 const router = express.Router();
+
+router.get("/health", getHealthController);
 
 router.get("/orders", authMiddleware, getAllOrdersWithItemsController);
 router.get("/order/:order_id", authMiddleware, getOrderByIdController);

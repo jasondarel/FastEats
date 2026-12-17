@@ -6,7 +6,11 @@ import { startPaymentSettledWorker } from "./rabbitmq/order-service/paymentSettl
 import { startOrderDeliveringWorker } from "./rabbitmq/order-service/orderDeliveringWorker.js";
 import { startOrderCompletedWorker } from "./rabbitmq/order-service/orderCompletedWorker.js";
 import { startMidtransCancelWorker } from "./rabbitmq/order-service/midtransCancelWorker.js";
-import { rabbitMQInit, onRabbitMQReady } from "./config/rabbitMQInit.js";
+import {
+  rabbitMQInit,
+  onRabbitMQReady,
+  createConsumerChannel,
+} from "./config/rabbitMQInit.js";
 import { redisInit } from "./config/redisInit.js";
 import logger from "./config/loggerInit.js";
 
@@ -25,7 +29,10 @@ const ORDER_CONSUMERS = [
   setupOutboxPublisher();
 
   for (const startConsumer of ORDER_CONSUMERS) {
-    onRabbitMQReady((channel) => startConsumer(channel));
+    onRabbitMQReady(async () => {
+      const consumerChannel = await createConsumerChannel();
+      return startConsumer(consumerChannel);
+    });
   }
 
   await rabbitMQInit();
