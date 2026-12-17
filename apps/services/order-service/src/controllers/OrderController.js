@@ -1363,96 +1363,10 @@ export const completeOrderController = async (req, res) => {
     logger.info(`Queueing completion for order ${order_id}...`);
     const completedAt = new Date();
 
-    const restaurantResponse = await getRestaurantInformation(
-      GLOBAL_SERVICE_URL,
-      order.restaurant_id,
-      internalAPIKey,
-      `Restaurant with ID ${order.restaurant_id} not found`
-    );
-
-    if (!restaurantResponse?.restaurant) {
-      logger.warn(`Restaurant with ID ${order.restaurant_id} not found`);
-      return responseError(res, 500, "Restaurant information not available");
-    }
-    const restaurant = restaurantResponse.restaurant;
-
-    const [ownerResult, customerResult] = await Promise.all([
-      getUserInformation(
-        GLOBAL_SERVICE_URL,
-        restaurant.owner_id,
-        internalAPIKey,
-        `Owner with ID ${restaurant.owner_id} not found`
-      ),
-      getUserInformation(
-        GLOBAL_SERVICE_URL,
-        order.user_id,
-        internalAPIKey,
-        `Customer with ID ${order.user_id} not found`
-      ),
-    ]);
-
-    if (!ownerResult?.user) {
-      logger.warn(`Owner not found for user ${restaurant.owner_id}`);
-      return responseError(res, 500, "Owner information not available");
-    }
-
-    if (!customerResult?.user) {
-      logger.warn(`Customer not found for user ${order.user_id}`);
-      return responseError(res, 500, "Customer information not available");
-    }
-
-    const itemsWithMenuDetails = await Promise.all(
-      order.items.map(async (item) => {
-        try {
-          const menuResponse = await getMenuInformation(
-            GLOBAL_SERVICE_URL,
-            item.menu_id,
-            internalAPIKey,
-            `Menu with ID ${item.menu_id} not found`
-          );
-
-          const menu = menuResponse.menu;
-          return {
-            ...item,
-            menu_name: menu?.name || menu?.menu_name || `Menu #${item.menu_id}`,
-            menu_description: menu?.menu_description || "",
-            menu_price: menu?.menu_price || 0,
-            menu_image: menu?.image || menu?.menu_image || "",
-            menu_category: menu?.category || "",
-          };
-        } catch (error) {
-          logger.error(
-            `Failed to fetch menu details for menu_id ${item.menu_id}:`,
-            error.message
-          );
-          return {
-            ...item,
-            menu_name: `Menu #${item.menu_id}`,
-            menu_description: "Menu details unavailable",
-            menu_price: 0,
-            menu_image: "",
-            menu_category: "Unknown",
-          };
-        }
-      })
-    );
-
-    const orderDetails = {
-      order_id: order.order_id,
-      restaurant_name: restaurant.restaurant_name,
-      customer_name: customerResult.user.name,
-      owner_name: ownerResult.user.name,
-      owner_email: ownerResult.user.email,
-      customer_email: customerResult.user.email,
-      total_price: order.total_price,
-      completed_at: completedAt,
-      order: { ...order, status: "Completed", items: itemsWithMenuDetails },
-    };
-
     const completedJob = await createOrderCompletedJobService(
       pool,
       Number(order.order_id),
-      { completed_at: completedAt, order_details: orderDetails }
+      { completed_at: completedAt, order }
     );
 
     if (!completedJob) {
@@ -1755,11 +1669,6 @@ export const payOrderController = async (req, res) => {
       }
 
       try {
-        const orderDetailData = await getOrderDetailsInformation(
-          resolvedOrderId,
-          internalAPIKey
-        );
-
         const vaNumber = req.body.va_numbers?.[0]?.va_number ?? null;
         const bank = req.body.va_numbers?.[0]?.bank ?? req.body.bank ?? null;
 
@@ -1787,7 +1696,6 @@ export const payOrderController = async (req, res) => {
               transaction_net: transactionNet,
               tax,
             },
-            order_details: orderDetailData,
           }
         );
 

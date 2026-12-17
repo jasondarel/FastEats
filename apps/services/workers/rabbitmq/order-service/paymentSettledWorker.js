@@ -10,6 +10,7 @@ import {
   ORDER_ROUTING_KEYS,
 } from "../../config/rabbitMQInit.js";
 import { retryOrDeadLetter } from "./workerRetry.js";
+import { buildOrderSnapshotForNotification } from "./orderNotificationHelper.js";
 
 const MAX_ATTEMPTS = process.env.PAYMENT_SETTLED_WORKER_MAX_ATTEMPTS
   ? Number(process.env.PAYMENT_SETTLED_WORKER_MAX_ATTEMPTS)
@@ -265,14 +266,28 @@ export const handlePaymentSettledMessage = async (channel, msg) => {
           resolvedOrderId,
           notificationPayload
         );
-      } else {
-        logger.warn(
-          `No order details in settlement payload for order ${resolvedOrderId}; skipping preparing notification`
-        );
       }
     }
 
     await client.query("COMMIT");
+
+    if (updatedOrder && !alreadyTransitioned && !notificationJob) {
+      try {
+        const snapshot = await buildOrderSnapshotForNotification(updatedOrder);
+        if (snapshot.ownerEmail || snapshot.customerEmail) {
+          notificationJob = await createPreparingOrderJob(
+            pool,
+            resolvedOrderId,
+            buildPreparingNotificationPayload(snapshot, updatedOrder)
+          );
+        }
+      } catch (notifyErr) {
+        logger.warn(
+          `⚠️ Failed to enqueue preparing notification for order ${resolvedOrderId}:`,
+          notifyErr.message
+        );
+      }
+    }
 
     if (updatedOrder) {
       try {

@@ -10,6 +10,7 @@ import {
   ORDER_ROUTING_KEYS,
 } from "../../config/rabbitMQInit.js";
 import { retryOrDeadLetter } from "./workerRetry.js";
+import { buildOrderSnapshotForNotification } from "./orderNotificationHelper.js";
 
 const MAX_ATTEMPTS = process.env.ORDER_COMPLETED_WORKER_MAX_ATTEMPTS
   ? Number(process.env.ORDER_COMPLETED_WORKER_MAX_ATTEMPTS)
@@ -196,14 +197,41 @@ export const handleOrderCompletedMessage = async (channel, msg) => {
           resolvedOrderId,
           notificationPayload
         );
-      } else {
-        logger.warn(
-          `No order details in completion payload for order ${resolvedOrderId}; skipping completed notification`
-        );
       }
     }
 
     await client.query("COMMIT");
+
+    if (updatedOrder && !alreadyTransitioned && !notificationJob) {
+      try {
+        const snapshot = await buildOrderSnapshotForNotification(updatedOrder);
+        if (snapshot.ownerEmail || snapshot.customerEmail) {
+          notificationJob = await createCompletedNotificationJob(
+            pool,
+            resolvedOrderId,
+            {
+              order_id: updatedOrder.order_id,
+              restaurant_name: snapshot.restaurant?.restaurant_name,
+              customer_name: snapshot.customerName,
+              owner_name: snapshot.ownerName,
+              owner_email: snapshot.ownerEmail,
+              customer_email: snapshot.customerEmail,
+              completed_at: payload.completed_at ?? updatedOrder.updated_at,
+              order: {
+                ...updatedOrder,
+                status: "Completed",
+                items: snapshot.items,
+              },
+            }
+          );
+        }
+      } catch (notifyErr) {
+        logger.warn(
+          `⚠️ Failed to enqueue completed notification for order ${resolvedOrderId}:`,
+          notifyErr.message
+        );
+      }
+    }
 
     if (updatedOrder) {
       await publishStatusChanged(updatedOrder);

@@ -1,7 +1,7 @@
 import amqp from "amqplib";
-import nodemailer from "nodemailer";
 import envInit from "../../config/envInit.js";
 import logger from "../../config/loggerInit.js";
+import { createMailTransporter } from "../../config/mailTransport.js";
 
 envInit();
 
@@ -12,21 +12,11 @@ const QUEUE_NAME =
   process.env.ORDER_COMPLETED_QUEUE || "order_completed_notification_queue";
 const ROUTING_KEY =
   process.env.EMAIL_COMPLETED_ORDER_ROUTE || "completed_order";
+const PREFETCH = Number(process.env.NOTIFICATION_PREFETCH || 10);
 
 logger.info("ORDER COMPLETED CONSUMER SERVICE");
 
-if (!process.env.EMAIL_USER || !process.env.EMAIL_PASSWORD) {
-    logger.error("❌ ERROR: Missing EMAIL_USER or EMAIL_PASSWORD in .env");
-    process.exit(1);
-}
-
-const transporter = nodemailer.createTransport({
-    service: "gmail",
-    auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASSWORD,
-    },
-});
+const transporter = createMailTransporter();
 
 const buildOrderTable = (items) => {
     if (!Array.isArray(items) || items.length === 0) {
@@ -380,8 +370,23 @@ const startOrderCompletedConsumer = async () => {
       logger.info("✅ Connected to RabbitMQ");
 
       await channel.assertExchange(EXCHANGE_NAME, EXCHANGE_TYPE, { durable: true });
-      await channel.assertQueue(QUEUE_NAME, { durable: true });
+      const queueOptions = { durable: true };
+      if (process.env.NOTIFICATION_ENABLE_DLX === "true") {
+        const dlx = process.env.NOTIFICATION_DLX_NAME || "notification_dead_letter_exchange";
+        const dlq = process.env.NOTIFICATION_DLQ_NAME || "notification_dlq";
+        await channel.assertExchange(dlx, "direct", { durable: true });
+        await channel.assertQueue(dlq, { durable: true });
+        await channel.bindQueue(dlq, dlx, "notification.dlq");
+        queueOptions.arguments = {
+          "x-dead-letter-exchange": dlx,
+          "x-dead-letter-routing-key": "notification.dlq",
+        };
+      }
+      await channel.assertQueue(QUEUE_NAME, queueOptions);
       await channel.bindQueue(QUEUE_NAME, EXCHANGE_NAME, ROUTING_KEY);
+      if (typeof channel.prefetch === "function") {
+        await channel.prefetch(PREFETCH);
+      }
     } catch (error) {
       try {
         await newConnection.close();
