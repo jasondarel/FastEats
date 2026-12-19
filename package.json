@@ -6,7 +6,11 @@
   "private": true,
   "scripts": {
     "test": "npm test --workspaces --if-present",
-    "test:smoke": "node scripts/smoke-test.mjs"
+    "test:smoke": "node scripts/smoke-test.mjs",
+    "mock:midtrans": "node scripts/mock-midtrans.mjs",
+    "stress:preflight": "node scripts/stress-helper.mjs preflight",
+    "stress:health": "node scripts/stress-helper.mjs health",
+    "stress:cleanup": "node scripts/stress-helper.mjs cleanup"
   },
   "workspaces": [
     "apps/services/user-service",
