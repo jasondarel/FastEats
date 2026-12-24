@@ -6,6 +6,9 @@
   "main": "server.js",
   "scripts": {
     "test": "node --experimental-test-module-mocks --test \"test/**/*.test.js\"",
+    "eval": "node evals/runEvals.js",
+    "eval:judge": "node evals/runEvals.js --judge",
+    "eval:dry": "node evals/runEvals.js --dry-run",
     "dev": "node --watch server.js",
     "start": "node server.js"
   },
