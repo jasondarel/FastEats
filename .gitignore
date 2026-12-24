@@ -29,3 +29,6 @@ dist-ssr
 
 # Local planning docs
 docs/plans/
+
+# Generated AI eval reports
+apps/services/ai-service/evals/results/
