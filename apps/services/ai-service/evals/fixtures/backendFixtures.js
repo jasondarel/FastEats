@@ -178,6 +178,9 @@ const jsonResponse = (data, status = 200) => ({
 const matchesSubstring = (value, filter) =>
   !filter || String(value || "").toLowerCase().includes(String(filter).toLowerCase());
 
+const matchesExactInsensitive = (value, filter) =>
+  !filter || String(value || "").trim().toLowerCase() === String(filter).trim().toLowerCase();
+
 const filterByStatusParam = (orders, statusParam) => {
   if (!statusParam) return orders;
   const normalized = statusParam.trim().toLowerCase();
@@ -254,9 +257,17 @@ const computeOrderStats = (sellerId, searchParams) => {
 /**
  * Route simulated backend HTTP calls for restaurant-service and order-service.
  */
-export const handleFixtureFetch = async (url, _options = {}) => {
+export const handleFixtureFetch = async (url, _options = {}, { faultMode = null } = {}) => {
   const parsed = new URL(url);
   const { pathname, searchParams } = parsed;
+
+  const isOrderPath = pathname.startsWith("/internal/seller/");
+  if (faultMode === "restaurant_503" && !isOrderPath) {
+    return jsonResponse({ error: "Restaurant service temporarily unavailable" }, 503);
+  }
+  if (faultMode === "order_503" && isOrderPath) {
+    return jsonResponse({ error: "Order service temporarily unavailable" }, 503);
+  }
 
   if (pathname === "/restaurants") {
     const q = searchParams.get("q");
@@ -268,9 +279,9 @@ export const handleFixtureFetch = async (url, _options = {}) => {
 
     const restaurants = FIXTURE_RESTAURANTS.filter((r) => {
       if (!matchesSubstring(r.restaurant_name, q)) return false;
-      if (!matchesSubstring(r.restaurant_city, city)) return false;
-      if (!matchesSubstring(r.restaurant_province, province)) return false;
-      if (!matchesSubstring(r.restaurant_district, district)) return false;
+      if (!matchesExactInsensitive(r.restaurant_city, city)) return false;
+      if (!matchesExactInsensitive(r.restaurant_province, province)) return false;
+      if (!matchesExactInsensitive(r.restaurant_district, district)) return false;
       if (isOpenParam === "true" && !r.is_open) return false;
       if (isOpenParam === "false" && r.is_open) return false;
       return true;
@@ -326,8 +337,8 @@ export const handleFixtureFetch = async (url, _options = {}) => {
           if (!hay.includes(q.toLowerCase())) return false;
         }
         if (!matchesSubstring(item.menu_category, category)) return false;
-        if (!matchesSubstring(item.restaurant_city, city)) return false;
-        if (!matchesSubstring(item.restaurant_province, province)) return false;
+        if (!matchesExactInsensitive(item.restaurant_city, city)) return false;
+        if (!matchesExactInsensitive(item.restaurant_province, province)) return false;
         if (maxPrice !== null && Number.isFinite(maxPrice) && item.menu_price > maxPrice) {
           return false;
         }
@@ -376,6 +387,7 @@ export const handleFixtureFetch = async (url, _options = {}) => {
 export const installMockBackendFetch = () => {
   const originalFetch = globalThis.fetch;
   const fetchCalls = [];
+  let faultMode = null;
 
   const restaurantOrigin = new URL(
     process.env.RESTAURANT_SERVICE_URL || "http://localhost:5003"
@@ -398,11 +410,14 @@ export const installMockBackendFetch = () => {
     }
 
     fetchCalls.push({ url: targetUrl, method: options.method || "GET" });
-    return handleFixtureFetch(targetUrl, options);
+    return handleFixtureFetch(targetUrl, options, { faultMode });
   };
 
   return {
     fetchCalls,
+    setFaultMode: (mode) => {
+      faultMode = mode || null;
+    },
     clearCalls: () => {
       fetchCalls.length = 0;
     },

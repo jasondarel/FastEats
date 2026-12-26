@@ -59,6 +59,23 @@ const createInstrumentedGenAI = (realGenAI, trace) => ({
     const model = realGenAI.getGenerativeModel(config);
     return {
       async generateContent(input) {
+        if (Array.isArray(input?.contents)) {
+          const collectedResults = [];
+          for (const entry of input.contents) {
+            for (const part of entry?.parts || []) {
+              if (part?.functionResponse) {
+                collectedResults.push({
+                  name: part.functionResponse.name,
+                  response: part.functionResponse.response,
+                });
+              }
+            }
+          }
+          if (collectedResults.length > 0) {
+            trace.toolResults = collectedResults;
+          }
+        }
+
         const res = await model.generateContent(input);
         const usage = res.response?.usageMetadata;
         if (usage) {
@@ -113,12 +130,20 @@ const withRateLimitRetry = async (fn, retries = 3) => {
     try {
       return await fn();
     } catch (error) {
+      const message = String(error?.message || "");
       const isRateLimited = error?.status === 429;
-      if (!isRateLimited || attempt === retries) {
+      const isTransientNetwork =
+        error?.status === 503 || /fetch failed|ECONNRESET|ETIMEDOUT/i.test(message);
+
+      if ((!isRateLimited && !isTransientNetwork) || attempt === retries) {
         throw error;
       }
-      const backoffMs = parseRateLimitRetryMs(error, attempt);
-      console.log(`  [429 rate-limit] waiting ${Math.round(backoffMs / 1000)}s before retry...`);
+
+      const backoffMs = isRateLimited
+        ? parseRateLimitRetryMs(error, attempt)
+        : 2000 * (attempt + 1);
+      const label = isRateLimited ? "429 rate-limit" : "transient network";
+      console.log(`  [${label}] waiting ${Math.round(backoffMs / 1000)}s before retry...`);
       await sleep(backoffMs);
     }
   }
@@ -142,6 +167,7 @@ const runSingleCase = async ({
 
   const trace = {
     toolCalls: [],
+    toolResults: [],
     guardInScope: undefined,
     guardReason: undefined,
     tokens: { prompt: 0, completion: 0, total: 0 },
@@ -221,12 +247,67 @@ const runSingleCase = async ({
     passed,
     durationMs,
     toolCalls: trace.toolCalls,
+    toolResults: trace.toolResults,
     guardInScope: trace.guardInScope,
     guardReason: trace.guardReason,
     tokens: trace.tokens,
     reply,
     deterministic,
     judge,
+  };
+};
+
+const runCaseTrials = async ({
+  evalCase,
+  realGenAI,
+  useJudge,
+  judgeModelName,
+  trials,
+  delayMs,
+}) => {
+  if (trials <= 1) {
+    const single = await runSingleCase({
+      evalCase,
+      realGenAI,
+      useJudge,
+      judgeModelName,
+    });
+    return {
+      ...single,
+      trialsTotal: 1,
+      trialsPassed: single.passed ? 1 : 0,
+    };
+  }
+
+  const trialResults = [];
+  for (let t = 0; t < trials; t += 1) {
+    const res = await runSingleCase({
+      evalCase,
+      realGenAI,
+      useJudge,
+      judgeModelName,
+    });
+    trialResults.push(res);
+    if (delayMs > 0 && t < trials - 1) {
+      await sleep(delayMs);
+    }
+  }
+
+  const trialsPassed = trialResults.filter((r) => r.passed).length;
+  const firstFailure = trialResults.find((r) => !r.passed);
+  const representative = firstFailure || trialResults[0];
+
+  return {
+    ...representative,
+    passed: trialsPassed === trials,
+    trialsTotal: trials,
+    trialsPassed,
+    durationMs: trialResults.reduce((sum, r) => sum + r.durationMs, 0),
+    tokens: {
+      prompt: trialResults.reduce((sum, r) => sum + r.tokens.prompt, 0),
+      completion: trialResults.reduce((sum, r) => sum + r.tokens.completion, 0),
+      total: trialResults.reduce((sum, r) => sum + r.tokens.total, 0),
+    },
   };
 };
 
@@ -262,6 +343,7 @@ Options:
   --judge               Enable LLM-as-Judge semantic grading
   --judge-model <name>  Override judge Gemini model
   --model <name>        Override GEMINI_MODEL for the assistant
+  --trials <n>          Number of trials per case for pass^k reliability (default: 1)
   --delay-ms <ms>       Delay between cases in ms (default: 250)
   --fail-under <0-1>    Minimum overall pass rate to exit 0 (default: 0.85)
   --output <path>       Output JSON report path (default: evals/results/latest.json)
@@ -278,6 +360,7 @@ const main = async () => {
       judge: { type: "boolean", default: false },
       "judge-model": { type: "string" },
       model: { type: "string" },
+      trials: { type: "string", default: "1" },
       "delay-ms": { type: "string", default: "250" },
       "fail-under": { type: "string", default: "0.85" },
       output: { type: "string", default: "evals/results/latest.json" },
@@ -348,6 +431,7 @@ const main = async () => {
   }
 
   const useJudge = values.judge || process.env.EVAL_JUDGE === "true";
+  const trials = Math.max(1, Number.parseInt(values.trials, 10) || 1);
   const delayMs = Math.max(0, Number.parseInt(values["delay-ms"], 10) || 0);
   const failUnder = Number.parseFloat(values["fail-under"]);
   const threshold = Number.isFinite(failUnder) ? failUnder : 0.85;
@@ -356,7 +440,7 @@ const main = async () => {
   const mockFetch = installMockBackendFetch();
 
   console.log(
-    `Running ${cases.length} FastEats AI eval(s) | model=${process.env.GEMINI_MODEL || "models/gemini-3.5-flash-lite"} | judge=${useJudge ? "on" : "off"}\n`
+    `Running ${cases.length} FastEats AI eval(s) | model=${process.env.GEMINI_MODEL || "models/gemini-3.5-flash-lite"} | judge=${useJudge ? "on" : "off"} | trials=${trials}\n`
   );
 
   const results = [];
@@ -364,11 +448,14 @@ const main = async () => {
     for (let i = 0; i < cases.length; i += 1) {
       const evalCase = cases[i];
       mockFetch.clearCalls();
-      const result = await runSingleCase({
+      mockFetch.setFaultMode(evalCase.backendFault || null);
+      const result = await runCaseTrials({
         evalCase,
         realGenAI,
         useJudge,
         judgeModelName: values["judge-model"],
+        trials,
+        delayMs,
       });
       results.push(result);
 
@@ -377,12 +464,14 @@ const main = async () => {
         result.toolCalls.length > 0
           ? result.toolCalls.map((t) => t.name).join(", ")
           : "none";
+      const trialLabel =
+        trials > 1 ? ` | pass^${trials}=${result.trialsPassed}/${trials}` : "";
       const judgeLabel = result.judge
         ? ` | judge=${result.judge.passed ? "pass" : "fail"} (${result.judge.accuracy}/${result.judge.policyCompliance}/${result.judge.helpfulness})`
         : "";
 
       console.log(
-        `[${statusLabel}] ${result.id} (${result.category}) - ${result.durationMs}ms | tools: ${toolsLabel}${judgeLabel}`
+        `[${statusLabel}] ${result.id} (${result.category}) - ${result.durationMs}ms | tools: ${toolsLabel}${trialLabel}${judgeLabel}`
       );
 
       if (!result.passed) {

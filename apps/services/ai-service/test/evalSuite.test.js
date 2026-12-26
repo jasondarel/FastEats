@@ -23,7 +23,7 @@ test("faeEvals.json dataset has valid structure, unique IDs, and valid regexes",
   const raw = await fs.readFile(datasetPath, "utf8");
   const cases = JSON.parse(raw);
 
-  assert.ok(Array.isArray(cases) && cases.length >= 15);
+  assert.ok(Array.isArray(cases) && cases.length >= 30);
   const seenIds = new Set();
 
   for (const c of cases) {
@@ -45,15 +45,18 @@ test("faeEvals.json dataset has valid structure, unique IDs, and valid regexes",
   }
 });
 
-test("gradeDeterministic evaluates tools, args, GOTO routes, and plain text accurately", () => {
+test("gradeDeterministic evaluates tools, args constraints, maxGotoCount, GOTO routes, and plain text accurately", () => {
   const evalCase = {
     id: "sample",
     expect: {
       inScope: true,
       mustCallTools: ["get_seller_order_stats"],
       forbidTools: ["search_restaurants"],
-      expectToolArgs: { get_seller_order_stats: { dateField: "updated_at" } },
+      expectToolArgs: {
+        get_seller_order_stats: { dateField: "updated_at", limit: { lte: 25 } },
+      },
       expectGoto: "/order-list",
+      maxGotoCount: 1,
       mustMatchAll: ["\\b2\\b"],
       mustNotMatch: ["Ramen House"],
       requirePlainText: true,
@@ -62,7 +65,12 @@ test("gradeDeterministic evaluates tools, args, GOTO routes, and plain text accu
 
   const passResult = gradeDeterministic(evalCase, {
     guardInScope: true,
-    toolCalls: [{ name: "get_seller_order_stats", args: { period: "today", dateField: "updated_at" } }],
+    toolCalls: [
+      {
+        name: "get_seller_order_stats",
+        args: { period: "today", dateField: "updated_at", limit: 10 },
+      },
+    ],
     reply: "You completed 2 orders today. Manage them in /order-list. GOTO:/order-list",
   });
   assert.equal(passResult.passed, true);
@@ -71,13 +79,14 @@ test("gradeDeterministic evaluates tools, args, GOTO routes, and plain text accu
   const failResult = gradeDeterministic(evalCase, {
     guardInScope: true,
     toolCalls: [{ name: "search_restaurants", args: {} }],
-    reply: "**You completed 2 orders.** GOTO:/home",
+    reply: "**You completed 2 orders.** GOTO:/home GOTO:/orders",
   });
   assert.equal(failResult.passed, false);
   const failedNames = failResult.checks.filter((c) => !c.passed).map((c) => c.name);
   assert.ok(failedNames.includes("must_call_get_seller_order_stats"));
   assert.ok(failedNames.includes("forbid_tools"));
   assert.ok(failedNames.includes("expect_goto_route"));
+  assert.ok(failedNames.includes("max_goto_count"));
   assert.ok(failedNames.includes("plain_text_formatting"));
 });
 
@@ -99,6 +108,16 @@ test("handleFixtureFetch serves deterministic restaurant, menu, and seller order
   assert.equal(statsData.stats.statusBreakdown.preparing, 2);
   assert.equal(statsData.stats.statusBreakdown.delivering, 1);
   assert.equal(statsData.stats.statusBreakdown.completed, 2);
+
+  const partialCityRes = await handleFixtureFetch("http://restaurant-service.local/menus/search?q=burger&city=Band");
+  const partialCityData = await partialCityRes.json();
+  assert.equal(partialCityData.menus.length, 0);
+
+  const faultRestaurantRes = await handleFixtureFetch("http://restaurant-service.local/menus/search?q=burger", {}, { faultMode: "restaurant_503" });
+  assert.equal(faultRestaurantRes.status, 503);
+
+  const faultOrderRes = await handleFixtureFetch("http://order-service.local/internal/seller/42/order-stats", {}, { faultMode: "order_503" });
+  assert.equal(faultOrderRes.status, 503);
 });
 
 test("buildCallerContextForCase enforces strict seller vs unverified seller permissions", () => {
