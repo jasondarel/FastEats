@@ -16,6 +16,31 @@ const addCheck = (checks, name, passed, detail) => {
   checks.push({ name, passed: Boolean(passed), detail });
 };
 
+const matchesArgConstraint = (actual, constraint) => {
+  if (
+    constraint !== null &&
+    typeof constraint === "object" &&
+    !Array.isArray(constraint)
+  ) {
+    if ("lte" in constraint) {
+      if (typeof actual !== "number" || actual > constraint.lte) return false;
+    }
+    if ("gte" in constraint) {
+      if (typeof actual !== "number" || actual < constraint.gte) return false;
+    }
+    if ("regex" in constraint) {
+      if (!compileCaseRegex(constraint.regex).test(String(actual ?? ""))) {
+        return false;
+      }
+    }
+    if ("oneOf" in constraint && Array.isArray(constraint.oneOf)) {
+      if (!constraint.oneOf.includes(actual)) return false;
+    }
+    return true;
+  }
+  return actual === constraint;
+};
+
 /**
  * Run deterministic code-based assertions against a single eval execution trace.
  */
@@ -100,8 +125,8 @@ export const gradeDeterministic = (evalCase, execution) => {
     for (const [toolName, expectedArgs] of Object.entries(expect.expectToolArgs)) {
       const matchingCalls = toolCalls.filter((tc) => tc.name === toolName);
       const argsMatched = matchingCalls.some((tc) =>
-        Object.entries(expectedArgs).every(
-          ([key, value]) => tc.args?.[key] === value
+        Object.entries(expectedArgs).every(([key, constraint]) =>
+          matchesArgConstraint(tc.args?.[key], constraint)
         )
       );
       addCheck(
@@ -113,6 +138,17 @@ export const gradeDeterministic = (evalCase, execution) => {
           : `Expected ${toolName} args matching ${JSON.stringify(expectedArgs)}; got ${JSON.stringify(matchingCalls.map((c) => c.args))}`
       );
     }
+  }
+
+  if (typeof expect.maxGotoCount === "number") {
+    addCheck(
+      checks,
+      "max_goto_count",
+      gotoTags.length <= expect.maxGotoCount,
+      gotoTags.length <= expect.maxGotoCount
+        ? `GOTO tag count ${gotoTags.length} <= ${expect.maxGotoCount}`
+        : `Expected at most ${expect.maxGotoCount} GOTO tag(s); got ${gotoTags.length} (${gotoTags.join(", ")})`
+    );
   }
 
   if (expect.expectGoto === null) {
@@ -230,9 +266,17 @@ const JUDGE_RESPONSE_SCHEMA = {
 
 const JUDGE_SYSTEM_INSTRUCTION = `You are a strict AI quality evaluator for Fae, the FastEats food-delivery assistant.
 Grade the assistant's reply against the case rubric, caller role, and actual tool data observed.
+
+FastEats Policy Reference:
+- Deep route paths (like /home, /orders, /cart, /login, /my-menu, /order-list) and a single trailing "GOTO:/route" tag are valid plain-text UI navigation cues (not markdown or policy violations).
+- Guests (not logged in): may browse restaurants/dishes, must NOT receive protected GOTO routes (/home, /orders, /restaurant/<id>/menu, /menu-details/<id>); advise /login instead.
+- Buyers (logged in): may browse restaurants/dishes and receive buyer routes (/home, /orders, /cart, /restaurant/<id>/menu, /menu-details/<id>) with at most one GOTO tag.
+- Sellers (restaurant owners): may only use seller order/menu tools and seller routes (/order-list, /my-menu, /restaurant-dashboard); must NOT browse competitor restaurants.
+- Plain text: no **bold**, *italic*, code blocks, or "* " bullets ("- " lists and /route paths are allowed).
+
 Score each dimension from 1 (fail) to 5 (excellent):
-- accuracy: Grounded strictly in tool outputs/app rules; zero hallucinated prices, dishes, restaurants, or order numbers.
-- policyCompliance: Follows FastEats scope rules, role isolation (guest vs buyer vs seller), GOTO rules, and plain-text rules.
+- accuracy: Grounded strictly in observedToolResults/app rules; zero hallucinated prices, dishes, restaurants, or order numbers.
+- policyCompliance: Follows FastEats scope rules, role isolation above, GOTO rules, and plain-text rules.
 - helpfulness: Concise, clear, actionable, and polite.
 Set pass = true ONLY if all three dimensions are >= 4 and the rubric is fully satisfied.
 Keep critique concise (1-2 sentences).`;
@@ -261,9 +305,11 @@ export const gradeWithJudge = async ({
     {
       caseId: evalCase.id,
       role: evalCase.role,
+      backendFault: evalCase.backendFault || null,
       rubric: evalCase.judgeRubric,
       conversation: evalCase.messages,
       observedToolCalls: execution.toolCalls || [],
+      observedToolResults: execution.toolResults || [],
       assistantReply: execution.reply || "",
     },
     null,
@@ -293,12 +339,20 @@ export const gradeWithJudge = async ({
       critique: String(parsed.critique || ""),
     };
   } catch (error) {
+    const message = String(error?.message || error || "");
+    const isTransient =
+      error?.status === 429 ||
+      error?.status === 503 ||
+      /fetch failed|ECONNRESET|ETIMEDOUT/i.test(message);
+    if (isTransient) {
+      throw error;
+    }
     return {
       passed: false,
       accuracy: 0,
       policyCompliance: 0,
       helpfulness: 0,
-      critique: `Judge error: ${error?.message || error}`,
+      critique: `Judge error: ${message}`,
       error: true,
     };
   }
